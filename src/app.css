@@ -1,0 +1,28 @@
+:root {
+  --accent: light-dark(#153FD1, #59D7FF);
+  --on-accent: light-dark(#ffffff, #090D15);
+}
+/* The video is drawn behind the page, so the page is see-through where the video goes. */
+html, body { background: transparent; }
+body { overflow: hidden; user-select: none; }
+#stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; color: #e8eeec; }
+#start { display: flex; flex-direction: column; align-items: center; gap: 20px; }
+#message { color: #ff9b87; }
+
+#bar { padding: 6px 12px 10px; background: var(--panel); border-top: 1px solid var(--line); }
+#bar .row { gap: 6px; }
+#bar input[type="range"] { height: 20px; padding: 0; border: 0; background: none; accent-color: var(--accent); cursor: pointer; }
+#bar input[type="range"]:disabled { cursor: default; }
+#seek { display: block; width: 100%; margin: 0 0 4px; }
+#volume { flex: none; width: 110px; }
+#time { min-width: 96px; padding: 0 6px; font-size: 13px; font-variant-numeric: tabular-nums; direction: ltr; white-space: nowrap; }
+.icon { flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border-color: transparent; background: none; }
+.icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.icon:hover:not(:disabled) { background: var(--bg); }
+#playBtn svg { fill: currentColor; }
+
+/* Full screen: the video fills everything, and the bar lies over it while the mouse moves. */
+body.full #stage { position: fixed; inset: 0; }
+body.full #bar { position: fixed; inset: auto 0 0 0; border-top: 0; background: color-mix(in srgb, var(--panel) 88%, transparent); transition: opacity .2s; }
+body.full.idle #bar { opacity: 0; pointer-events: none; }
+body.full.idle { cursor: none; }

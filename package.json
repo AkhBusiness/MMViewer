@@ -1,0 +1,15 @@
+{
+  "name": "mmviewer",
+  "version": "0.0.1",
+  "description": "Play video and audio, on Windows",
+  "private": true,
+  "scripts": {
+    "setup": "node scripts/fetch-engine.mjs",
+    "ui": "node -e \"require('fs').cpSync('common/ui','src/common',{recursive:true});require('fs').cpSync('common/brand/MMViewer/MMViewer.svg','src/common/icon.svg')\"",
+    "start": "tauri dev",
+    "dist": "node scripts/dist.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}
