@@ -6,16 +6,20 @@
 html, body { background: transparent; }
 body { overflow: hidden; user-select: none; }
 #stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; color: #e8eeec; }
-#start { display: flex; flex-direction: column; align-items: center; gap: 20px; }
+.middle { display: flex; flex-direction: column; align-items: center; gap: 16px; max-width: 80%; text-align: center; }
+#hint { color: #9aaba7; font-size: 13px; }
 #message { color: #ff9b87; }
+#songName { font-size: 17px; overflow-wrap: anywhere; }
+body.dropping #stage { outline: 3px dashed #59D7FF; outline-offset: -10px; }
 
-#bar { padding: 6px 12px 10px; background: var(--panel); border-top: 1px solid var(--line); }
+/* The bar is the same in both languages: filled from the left, and time runs to the right. */
+#bar { direction: ltr; padding: 6px 12px 10px; background: var(--panel); border-top: 1px solid var(--line); }
 #bar .row { gap: 6px; }
 #bar input[type="range"] { height: 20px; padding: 0; border: 0; background: none; accent-color: var(--accent); cursor: pointer; }
 #bar input[type="range"]:disabled { cursor: default; }
 #seek { display: block; width: 100%; margin: 0 0 4px; }
 #volume { flex: none; width: 110px; }
-#time { min-width: 96px; padding: 0 6px; font-size: 13px; font-variant-numeric: tabular-nums; direction: ltr; white-space: nowrap; }
+#time { min-width: 96px; padding: 0 6px; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .icon { flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border-color: transparent; background: none; }
 .icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .icon:hover:not(:disabled) { background: var(--bg); }
@@ -26,3 +30,14 @@ body.full #stage { position: fixed; inset: 0; }
 body.full #bar { position: fixed; inset: auto 0 0 0; border-top: 0; background: color-mix(in srgb, var(--panel) 88%, transparent); transition: opacity .2s; }
 body.full.idle #bar { opacity: 0; pointer-events: none; }
 body.full.idle { cursor: none; }
+
+dialog { width: min(360px, 90vw); padding: 24px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); }
+dialog::backdrop { background: rgb(0 0 0 / .5); }
+dialog h2 { margin-bottom: 16px; }
+.field { margin-bottom: 16px; }
+/* Buttons stay at the left in both languages. */
+.buttons { direction: ltr; gap: 14px; margin-top: 8px; }
+#welcome { text-align: center; }
+#welcome h2 { margin-bottom: 8px; }
+#welcome .row { margin-top: 20px; }
+#welcome button { flex: 1; height: 52px; font-size: 17px; }

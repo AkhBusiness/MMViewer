@@ -2,9 +2,17 @@
 
 # MMViewer
 
-Plays video and audio on Windows. Free, without ads.
+Plays video and audio on Windows. Free, without ads, in English and Arabic.
 
-MMViewer is new. Version 0.0.1 opens one video and plays it, with play, pause, seek, volume and full screen. What comes next is in the [roadmap](ROADMAP.md).
+MMViewer is new. What it can do so far:
+
+- Plays video and audio files, with play, pause, seek, volume and full screen
+- Opens a file from its Open button, by dropping it on the window, or by double-click in Windows
+- Keeps one window: the next file you open plays in it
+- Light and dark theme
+- Remembers its window, volume and language
+
+What comes next is in the [roadmap](ROADMAP.md).
 
 ## Installing
 
@@ -14,6 +22,10 @@ Windows may show **"Windows protected your PC"**. It does that for every app it 
 2. Click **Run anyway**.
 
 MMViewer needs Windows 10 or 11 (64-bit) and no administrator password.
+
+## Opening files by double-click
+
+MMViewer does not make itself the player for your files. To choose it, right-click a video or audio file, choose **Open with**, then **Choose another app**, pick **MMViewer** and click **Always**.
 
 ## Building it yourself
 

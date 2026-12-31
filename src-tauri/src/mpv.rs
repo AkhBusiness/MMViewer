@@ -136,7 +136,7 @@ const OPTIONS: &[(&str, &str)] = &[
 
 impl Mpv {
     /// None when the engine's file is missing or broken.
-    pub fn start(dll: &Path) -> Option<Self> {
+    pub fn start(dll: &Path, remembered: &[(&str, String)]) -> Option<Self> {
         let name: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `name` ends with a zero. The functions are looked up by the names libmpv gives them,
         // and have the shapes its header (client.h, API 2) describes.
@@ -151,6 +151,9 @@ impl Mpv {
                 return None;
             }
             for (name, value) in OPTIONS {
+                (api.set_option_string)(handle, text(name).as_ptr(), text(value).as_ptr());
+            }
+            for (name, value) in remembered {
                 (api.set_option_string)(handle, text(name).as_ptr(), text(value).as_ptr());
             }
             // For finding out why a file does not play.

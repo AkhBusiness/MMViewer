@@ -5,7 +5,7 @@ Everything here is planned before 1.0.0. Fixes in between raise the last number 
 | Version | What | Status |
 |---|---|---|
 | 0.0.1 | Open one video and play it: play, pause, seek, volume, full screen | Done |
-| 0.1.0 | Opening by double-click in Windows and by dropping a file on the window, audio files, one window at a time, English and Arabic, light and dark, remembered window and volume | Planned |
+| 0.1.0 | Opening by double-click in Windows and by dropping a file on the window, audio files, one window at a time, English and Arabic, light and dark, remembered window and volume | Built, not confirmed |
 | 0.2.0 | Keyboard and mouse: space, arrows to jump, wheel for volume, double-click for full screen, mute, speed, frame by frame, jump to a time, right-click menu, list of shortcuts | Planned |
 | 0.3.0 | Playlist: several files or a folder, next and previous, the next file in the folder plays by itself, repeat and shuffle, change the order, save and open a playlist | Planned |
 | 0.4.0 | History and continue where you stopped: recent files, the place in every file is remembered, clear history | Planned |

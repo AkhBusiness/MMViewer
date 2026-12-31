@@ -8,24 +8,56 @@
 </head>
 <body>
 <div id="stage">
-  <div id="start">
+  <div id="start" class="middle">
     <img src="common/icon.svg" alt="" width="72" height="72">
-    <button id="startBtn" class="primary">Open a video</button>
+    <button id="startBtn" class="primary" data-t>Open a file</button>
+    <p id="hint" data-t>or drop a file here</p>
     <p id="message" role="status" hidden></p>
+  </div>
+  <div id="song" class="middle" hidden>
+    <img src="common/icon.svg" alt="" width="72" height="72">
+    <p id="songName" dir="auto"></p>
   </div>
 </div>
 <div id="bar">
-  <input id="seek" type="range" min="0" max="0" step="0.1" value="0" aria-label="Place in the video" disabled>
+  <input id="seek" type="range" min="0" max="0" step="0.1" value="0" disabled>
   <div class="row">
-    <button id="openBtn" class="icon" title="Open" aria-label="Open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18V6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h9A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18Z"/></svg></button>
-    <button id="playBtn" class="icon" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="playIcon"/></svg></button>
+    <button id="openBtn" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18V6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h9A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18Z"/></svg></button>
+    <button id="playBtn" class="icon" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg></button>
     <span id="time">0:00 / 0:00</span>
-    <button id="muteBtn" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="muteIcon"/></svg></button>
-    <input id="volume" type="range" min="0" max="100" step="1" value="100" aria-label="Volume" title="Volume">
-    <button id="fullBtn" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="fullIcon"/></svg></button>
+    <button id="muteBtn" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg></button>
+    <input id="volume" type="range" min="0" max="100" step="1" value="100">
+    <button id="fullBtn" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg></button>
+    <button id="settingsBtn" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></svg></button>
   </div>
 </div>
+
+<dialog id="settings">
+  <h2 data-t>Settings</h2>
+  <div class="field">
+    <label for="language" data-t>Language</label>
+    <div class="row"><select id="language"><option value="ar">العربية</option><option value="en">English</option></select></div>
+  </div>
+  <div class="field">
+    <label for="theme" data-t>Theme</label>
+    <div class="row"><select id="theme"></select></div>
+  </div>
+  <div class="row buttons">
+    <button id="closeBtn" class="primary" data-t>Close</button>
+    <span class="muted"><span data-t>Version</span> <span id="version"></span></span>
+  </div>
+</dialog>
+
+<dialog id="welcome">
+  <h2 lang="ar" dir="rtl">اختر اللغة</h2>
+  <h2 lang="en" dir="ltr">Choose your language</h2>
+  <div class="row">
+    <button data-language="ar" lang="ar">العربية</button>
+    <button data-language="en" lang="en">English</button>
+  </div>
+</dialog>
 <script src="api.js"></script>
+<script src="strings.js"></script>
 <script src="player.js"></script>
 </body>
 </html>

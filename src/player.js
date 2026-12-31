@@ -1,6 +1,5 @@
 const $ = (id) => document.getElementById(id)
-const stage = $('stage'), start = $('start'), message = $('message')
-const seek = $('seek'), time = $('time'), volume = $('volume')
+const stage = $('stage'), seek = $('seek'), time = $('time'), volume = $('volume')
 const playBtn = $('playBtn'), muteBtn = $('muteBtn'), fullBtn = $('fullBtn')
 
 const ICONS = {
@@ -11,11 +10,14 @@ const ICONS = {
   full: 'M4 9V4.5h4.5M15.5 4.5H20V9M20 15v4.5h-4.5M8.5 19.5H4V15',
   small: 'M8.5 4.5V9H4M20 9h-4.5V4.5M15.5 19.5V15H20M4 15h4.5v4.5'
 }
+const THEMES = [['Same as Windows', 'system'], ['Light', 'light'], ['Dark', 'dark']]
 
 // What the app last said. Nothing here is guessed by the page.
-const now = { file: null, 'time-pos': 0, duration: 0, pause: false, mute: false, volume: 100, 'eof-reached': false }
+const now = { file: null, video: true, 'time-pos': 0, duration: 0, pause: false, mute: false, volume: 100, 'eof-reached': false }
 let dragging = false
 let full = false
+let problem = null // kept in English, so that it can be shown again in the other language
+let theme = 'system'
 
 function clock(seconds) {
   const s = Math.max(0, Math.floor(seconds || 0))
@@ -24,43 +26,54 @@ function clock(seconds) {
   return h ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`
 }
 
-function button(el, icon, name) {
+// Icons only, with the name on hover.
+function name(el, text) {
+  el.title = t(text)
+  el.setAttribute('aria-label', t(text))
+}
+function button(el, icon, text) {
   el.querySelector('path').setAttribute('d', ICONS[icon])
-  el.title = name
-  el.setAttribute('aria-label', name)
+  name(el, text)
 }
 
 function show() {
   const playing = now.file !== null
-  start.hidden = playing
+  $('start').hidden = playing
+  $('song').hidden = !playing || now.video
+  $('songName').textContent = now.file ?? ''
+  $('message').textContent = problem ? t(problem) : ''
+  $('message').hidden = !problem
   playBtn.disabled = seek.disabled = !playing
   const stopped = !playing || now.pause || now['eof-reached']
   button(playBtn, stopped ? 'play' : 'pause', stopped ? 'Play' : 'Pause')
   const silent = now.mute || now.volume === 0
   button(muteBtn, silent ? 'muted' : 'sound', now.mute ? 'Sound on' : 'Sound off')
   button(fullBtn, full ? 'small' : 'full', full ? 'Leave full screen' : 'Full screen')
+  name($('openBtn'), 'Open')
+  name($('settingsBtn'), 'Settings')
+  name(seek, 'Place in the file')
+  name(volume, 'Volume')
   seek.max = now.duration || 0
   if (!dragging) seek.value = now['time-pos'] || 0
   time.textContent = `${clock(dragging ? Number(seek.value) : now['time-pos'])} / ${clock(now.duration)}`
   if (document.activeElement !== volume) volume.value = now.volume
 }
 
-api.onChange((name, value) => {
+function changed(name, value) {
+  if (name === 'dropping') return document.body.classList.toggle('dropping', value)
   if (name === 'file') {
-    message.hidden = true
+    problem = null
   } else if (name === 'failed' || name === 'broken') {
     now.file = null
-    message.textContent = name === 'failed' ? 'This file could not be played.' : 'A part of MMViewer is missing. Install it again.'
-    message.hidden = false
-    $('startBtn').hidden = name === 'broken'
-    $('openBtn').disabled = name === 'broken'
+    problem = name === 'failed' ? 'This file could not be played.' : 'A part of MMViewer is missing. Install it again.'
+    $('startBtn').hidden = $('hint').hidden = $('openBtn').disabled = name === 'broken'
     return show()
   }
   now[name] = value
   show()
-}).then(api.ready)
+}
 
-$('openBtn').onclick = $('startBtn').onclick = () => api.open()
+$('openBtn').onclick = $('startBtn').onclick = () => api.open(['Video and audio', 'Video', 'Audio', 'All files'].map(t))
 playBtn.onclick = () => api.togglePlay()
 muteBtn.onclick = () => api.toggleMute()
 volume.oninput = () => api.volume(Number(volume.value))
@@ -101,7 +114,7 @@ function setFull(on) {
 }
 fullBtn.onclick = () => setFull(!full)
 addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && full) setFull(false)
+  if (e.key === 'Escape' && full && !document.querySelector('dialog[open]')) setFull(false)
 })
 
 // In full screen the bar and the mouse pointer go away after a moment without moving.
@@ -109,7 +122,7 @@ let sleep
 function wake() {
   document.body.classList.remove('idle')
   clearTimeout(sleep)
-  if (full) sleep = setTimeout(() => !$('bar').matches(':hover') && document.body.classList.add('idle'), 2500)
+  if (full) sleep = setTimeout(() => !$('bar').matches(':hover') && !document.querySelector('dialog[open]') && document.body.classList.add('idle'), 2500)
 }
 addEventListener('mousemove', wake)
 
@@ -120,6 +133,53 @@ function place() {
 }
 new ResizeObserver(place).observe(stage)
 addEventListener('resize', place)
-
 addEventListener('contextmenu', (e) => e.preventDefault())
-show()
+
+// ---- Settings ----
+
+function setTheme(name) {
+  theme = name
+  // Empty follows Windows. The title bar is changed by the app itself.
+  document.documentElement.style.colorScheme = name === 'system' ? '' : name
+}
+
+function setLanguage(code) {
+  language = code
+  translatePage()
+  $('language').value = code
+  $('theme').replaceChildren(...THEMES.map(([text, value]) => new Option(t(text), value)))
+  $('theme').value = theme
+  show()
+}
+
+$('settingsBtn').onclick = () => $('settings').showModal()
+$('closeBtn').onclick = () => $('settings').close()
+$('language').onchange = () => {
+  setLanguage($('language').value)
+  api.setSetting('language', language)
+}
+$('theme').onchange = () => {
+  setTheme($('theme').value)
+  api.setSetting('theme', theme)
+}
+
+// The first time, the user chooses the language before anything else.
+$('welcome').addEventListener('cancel', (e) => e.preventDefault())
+for (const b of $('welcome').querySelectorAll('button')) {
+  b.onclick = () => {
+    setLanguage(b.dataset.language)
+    api.setSetting('language', language)
+    $('welcome').close()
+  }
+}
+
+async function begin() {
+  const kept = (await api.settings()) ?? {}
+  if (THEMES.some(([, value]) => value === kept.theme)) setTheme(kept.theme)
+  $('version').textContent = kept.version ?? ''
+  setLanguage(kept.language === 'ar' ? 'ar' : 'en')
+  if (kept.language !== 'ar' && kept.language !== 'en') $('welcome').showModal()
+  await api.onChange(changed)
+  api.ready()
+}
+begin()
