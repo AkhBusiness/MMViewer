@@ -13,7 +13,7 @@ Everything here is planned before 1.0.0. Fixes in between raise the last number 
 | 0.6.0 | Sound: choosing the audio track, sound timing, louder than 100%, even loudness, choosing the speakers | Done |
 | 0.7.0 | Picture: take a picture of the video (save or copy), shape (16:9, 4:3 ...), zoom, rotate, brightness, contrast and color, HDR | Done |
 | 0.8.0 | Window: small window on top, always on top, window fits the video, media keys and taskbar buttons, the screen stays on while playing | Done |
-| 0.9.0 | Subtitle text: font, bold, italic, the line around the letters, a dark box behind the text | Built, not confirmed |
+| 0.9.0 | Subtitle text: font, bold, italic, the line around the letters, a dark box behind the text | Done |
 | 0.10.0 | Extras: repeat a part (A to B), chapters, small preview while seeking, file details | Planned |
 | 0.11.0 | Settings: change the shortcuts, choose which file types open with MMViewer, notice about new versions | Planned |
 | 1.0.0 | First public release, once all of the above work | Planned |
