@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod history;
 mod mpv;
 mod playlist;
 mod stage;
 mod window;
 
+use history::History;
 use mpv::{Event, Mpv};
 use playlist::{Playlist, AUDIO, LISTS, VIDEO};
 use pmm_common::settings::Settings;
@@ -41,11 +43,26 @@ impl Engine {
     }
 }
 
+/// The file that is playing, and how far it has got.
+struct Playing {
+    file: PathBuf,
+    at: f64,
+    length: f64,
+    /// The engine has opened it. Until then the times it tells still belong to the file before.
+    loaded: bool,
+    /// Where it went on from, until the page has been told.
+    continued: Option<f64>,
+    /// The user took it out of the history. It stays out until it is opened again.
+    forgotten: bool,
+}
+
 struct Shared {
     engine: Arc<Engine>,
     stage: Option<Stage>,
     settings: Settings,
     list: Mutex<Playlist>,
+    history: Mutex<History>,
+    playing: Mutex<Option<Playing>>,
     /// The last file could not be played. Kept for a page that was not listening yet.
     failed: AtomicBool,
     /// How many files in a row could not be played, and which way the list was going: a file that
@@ -84,7 +101,14 @@ fn show_list(app: &AppHandle, shared: &Shared) {
     tell(app, "list", shared.list.lock().unwrap().state());
 }
 
-/// Plays the file at this place of the list.
+/// Writes down how far the file that is playing has got, for the history and for going on later.
+fn remember(shared: &Shared) {
+    if let Some(playing) = shared.playing.lock().unwrap().as_ref().filter(|p| p.loaded && !p.forgotten && p.length > 0.0) {
+        shared.history.lock().unwrap().keep(&playing.file, playing.at, playing.length);
+    }
+}
+
+/// Plays the file at this place of the list. It goes on where it was stopped the last time.
 fn start(app: &AppHandle, shared: &Shared, mpv: &Mpv, index: usize) {
     let file = {
         let mut list = shared.list.lock().unwrap();
@@ -92,15 +116,24 @@ fn start(app: &AppHandle, shared: &Shared, mpv: &Mpv, index: usize) {
         list.now = Some(index);
         file
     };
+    remember(shared);
+    let from = shared.history.lock().unwrap().place(&file);
+    *shared.playing.lock().unwrap() = Some(Playing { file: file.clone(), at: 0.0, length: 0.0, loaded: false, continued: from, forgotten: false });
     shared.failed.store(false, Ordering::Release);
     // The file before may have ended, which leaves the engine paused.
     mpv.set("pause", "no");
-    mpv.command(&["loadfile", &file.to_string_lossy()]);
+    let file = file.to_string_lossy();
+    match from {
+        Some(at) => mpv.command(&["loadfile", &file, "replace", "-1", &format!("start={at:.3}")]),
+        None => mpv.command(&["loadfile", &file]),
+    };
     show_list(app, shared);
 }
 
 /// Nothing is playing any more.
-fn stop(app: &AppHandle, mpv: &Mpv) {
+fn stop(app: &AppHandle, shared: &Shared, mpv: &Mpv) {
+    remember(shared);
+    *shared.playing.lock().unwrap() = None;
     mpv.command(&["stop"]);
     title(app, "MMViewer");
     tell(app, "file", Value::Null);
@@ -243,7 +276,7 @@ fn remove_item(index: usize, app: AppHandle, shared: State<Shared>) {
     // The file that took its place plays on. After the last one there is nothing to play.
     match (was_playing, index < count) {
         (true, true) => start(&app, &shared, mpv, index),
-        (true, false) => stop(&app, mpv),
+        (true, false) => stop(&app, &shared, mpv),
         _ => {}
     }
     show_list(&app, &shared);
@@ -259,7 +292,7 @@ fn move_item(from: usize, to: usize, app: AppHandle, shared: State<Shared>) {
 fn clear_list(app: AppHandle, shared: State<Shared>) {
     shared.list.lock().unwrap().replace(Vec::new(), 0);
     if let Some(mpv) = shared.engine.get() {
-        stop(&app, mpv);
+        stop(&app, &shared, mpv);
     }
     show_list(&app, &shared);
 }
@@ -287,6 +320,48 @@ fn set_shuffle(on: bool, app: AppHandle, shared: State<Shared>) {
     }
     let _ = shared.settings.set("shuffle", if on { "on" } else { "off" });
     show_list(&app, &shared);
+}
+
+/// What was played, newest first.
+#[tauri::command(async)]
+fn past(shared: State<Shared>) -> Value {
+    shared.history.lock().unwrap().state()
+}
+
+/// The places in the history whose files are gone. Asked apart, because a slow disk takes its time.
+#[tauri::command(async)]
+fn past_missing(shared: State<Shared>) -> Vec<usize> {
+    let files = shared.history.lock().unwrap().files();
+    files.iter().enumerate().filter(|(_, file)| !file.exists()).map(|(index, _)| index).collect()
+}
+
+#[tauri::command(async)]
+fn play_past(index: usize, app: AppHandle, shared: State<Shared>) {
+    let file = shared.history.lock().unwrap().file(index);
+    if let Some(file) = file {
+        load(&app, &shared, &[file], false);
+    }
+}
+
+/// The file that is playing is not written down again after this, until it is opened again.
+fn forget_playing(shared: &Shared, only: Option<&Path>) {
+    if let Some(playing) = shared.playing.lock().unwrap().as_mut().filter(|p| only.is_none_or(|file| file == p.file)) {
+        playing.forgotten = true;
+    }
+}
+
+#[tauri::command(async)]
+fn remove_past(index: usize, app: AppHandle, shared: State<Shared>) {
+    let gone = shared.history.lock().unwrap().remove(index);
+    forget_playing(&shared, gone.as_deref().or(Some(Path::new(""))));
+    tell(&app, "history", Value::Null);
+}
+
+#[tauri::command(async)]
+fn clear_history(app: AppHandle, shared: State<Shared>) {
+    shared.history.lock().unwrap().clear();
+    forget_playing(&shared, None);
+    tell(&app, "history", Value::Null);
 }
 
 /// How wide the playlist is, so that a drop knows whether it landed on it.
@@ -404,6 +479,7 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
         // While paused it hears of every change, or a step of one picture would not show.
         let mut shown = f64::NAN;
         let mut paused = false;
+        let mut saved = Instant::now();
         loop {
             match mpv.wait() {
                 // Only closing the window closes the engine.
@@ -411,6 +487,20 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
                 Event::Loaded => {
                     shared.failures.store(0, Ordering::Release);
                     announce(&app, mpv);
+                    let continued = shared.playing.lock().unwrap().as_mut().and_then(|playing| {
+                        playing.loaded = true;
+                        playing.length = mpv.get("duration").and_then(|d| d.parse().ok()).unwrap_or(0.0);
+                        playing.at = playing.continued.unwrap_or(0.0);
+                        playing.continued.take()
+                    });
+                    if let Some(at) = continued {
+                        // Only this once: when the file repeats, it repeats from its start.
+                        mpv.set("start", "none");
+                        tell(&app, "continued", json!(at));
+                    }
+                    remember(&shared);
+                    saved = Instant::now();
+                    tell(&app, "history", Value::Null);
                 }
                 Event::Failed => {
                     // A file that is gone or broken is passed over, as long as the list has others.
@@ -426,12 +516,27 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
                 Event::Changed(name, value) => {
                     if name == "time-pos" {
                         let now = value.as_f64().unwrap_or(f64::NAN);
+                        if let Some(playing) = shared.playing.lock().unwrap().as_mut().filter(|p| p.loaded && now.is_finite()) {
+                            playing.at = now;
+                        }
+                        // Written down every few seconds, so that little is lost when the PC goes off.
+                        if saved.elapsed() > Duration::from_secs(5) {
+                            remember(&shared);
+                            saved = Instant::now();
+                        }
                         if !paused && (now - shown).abs() < 0.1 {
                             continue;
                         }
                         shown = now;
+                    } else if name == "duration" {
+                        if let (Some(playing), Some(length)) = (shared.playing.lock().unwrap().as_mut().filter(|p| p.loaded), value.as_f64()) {
+                            playing.length = length;
+                        }
                     } else if name == "pause" {
                         paused = value == json!(true);
+                        if paused {
+                            remember(&shared);
+                        }
                         // Where it stopped, exactly. A step of one picture plays for a moment and pauses again.
                         if let Some(now) = mpv.get("time-pos").and_then(|t| t.parse::<f64>().ok()).filter(|_| paused) {
                             shown = now;
@@ -442,6 +547,11 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
                     tell(&app, &name, value);
                     // The next file of the list plays by itself.
                     if ended {
+                        // Watched to the end: the next time it begins at its start.
+                        if let Some(playing) = shared.playing.lock().unwrap().as_mut() {
+                            playing.at = playing.length;
+                        }
+                        remember(&shared);
                         step(&app, &shared, mpv, true);
                     }
                 }
@@ -521,6 +631,7 @@ fn close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
     if !first {
         return;
     }
+    remember(&shared);
     for name in ["volume", "mute"] {
         if let Some(value) = mpv.get(name) {
             let _ = shared.settings.set(name, &value);
@@ -537,12 +648,12 @@ fn close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
 fn main() {
     #[cfg(debug_assertions)]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting, probe
     ]);
     #[cfg(not(debug_assertions))]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting
     ]);
     app
@@ -554,7 +665,8 @@ fn main() {
             let behind = std::env::var_os("MMVIEWER_TEST").is_some_and(|how| how == "behind");
             // A test, and a copy made for testing, keep their settings apart from the installed app's.
             let testing = behind || app.config().identifier.ends_with(".test");
-            let settings = Settings::new(if testing { "MMViewer-Test" } else { "MMViewer" });
+            let kept_in = if testing { "MMViewer-Test" } else { "MMViewer" };
+            let settings = Settings::new(kept_in);
             let list = Playlist::new(settings.get("repeat"), settings.get("shuffle").is_some_and(|s| s == "on"));
             let volume = settings.get("volume").and_then(|v| v.parse::<f64>().ok()).filter(|v| (0.0..=100.0).contains(v));
             let mute = settings.get("mute").filter(|m| m == "yes");
@@ -590,6 +702,8 @@ fn main() {
                 stage,
                 settings,
                 list: Mutex::new(list),
+                history: Mutex::new(History::open(kept_in)),
+                playing: Mutex::new(None),
                 failed: AtomicBool::new(false),
                 failures: AtomicUsize::new(0),
                 backward: AtomicBool::new(false),

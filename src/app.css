@@ -16,7 +16,8 @@ body.drop-video #stage, body.drop-list #side { outline: 3px dashed #59D7FF; outl
 
 /* The bar is the same in both languages: filled from the left, and time runs to the right. */
 #bar { direction: ltr; padding: 6px 12px 10px; background: var(--panel); border-top: 1px solid var(--line); }
-#bar .row { gap: 6px; }
+/* In a narrow window the buttons go on in a second row. */
+#bar .row { gap: 6px; flex-wrap: wrap; }
 #bar input[type="range"] { height: 20px; padding: 0; border: 0; background: none; accent-color: var(--accent); cursor: pointer; }
 #bar input[type="range"]:disabled { cursor: default; }
 #seek { display: block; width: 100%; margin: 0 0 4px; }
@@ -72,8 +73,23 @@ kbd { display: inline-block; min-width: 24px; padding: 0 7px; border: 1px solid 
 
 #side { flex: none; width: 280px; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); }
 #sideBar { gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
-#items { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 4px 0; list-style: none; }
-#items:empty { display: none; }
+#tabs { display: flex; gap: 4px; padding: 6px 8px 0; border-bottom: 1px solid var(--line); }
+#tabs button { height: 34px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; background: none; font-size: 14px; color: var(--muted); }
+#tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
+.pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#pastBar { gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+#search { height: 32px; padding: 0 10px; font-size: 14px; }
+#items, #past { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 4px 0; list-style: none; }
+#items:empty, #past:empty { display: none; }
+#past li { display: flex; flex-direction: column; padding: 6px 12px; cursor: default; text-align: left; }
+#past li:hover { background: var(--bg); }
+#past li.picked { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+#past .name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#past .sub { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#past li.gone .name { color: var(--muted); text-decoration: line-through; }
+#pastEmpty { flex: 1; display: grid; place-items: center; padding: 16px; color: var(--muted); font-size: 13px; text-align: center; }
+#continueBtn { max-width: min(420px, 100%); overflow: hidden; text-overflow: ellipsis; }
+#sure p { margin-bottom: 12px; }
 #items li { padding: 6px 12px 6px 30px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; cursor: default; position: relative; }
 #items li:hover { background: var(--bg); }
 #items li.picked { background: color-mix(in srgb, var(--accent) 18%, transparent); }

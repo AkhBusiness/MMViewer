@@ -25,6 +25,11 @@ let theme = 'system'
 // The playlist as the app last told it, and the row the user clicked.
 let list = { names: [], now: null, repeat: 'off', shuffle: false }
 let picked = null
+// The half of the left panel that shows: 'list' or 'past'. And what was played, newest first.
+let tab = 'list'
+let past = []
+let missing = new Set()
+let pickedPast = null
 
 function clock(seconds) {
   const s = Math.max(0, Math.floor(seconds || 0))
@@ -74,6 +79,8 @@ function show() {
   $('repeatBtn').setAttribute('aria-pressed', String(list.repeat !== 'off'))
   tip($('saveBtn'), 'Save the playlist')
   tip($('clearBtn'), 'Clear the playlist')
+  tip($('forgetBtn'), 'Clear history')
+  $('search').placeholder = t('Search')
   speedBtn.textContent = times(now.speed)
   seek.max = now.duration || 0
   if (!dragging) seek.value = now['time-pos'] || 0
@@ -90,6 +97,8 @@ function changed(name, value) {
     list = value
     return showList()
   }
+  if (name === 'history') return loadPast()
+  if (name === 'continued') return note(`${t('Continued from')} ${clock(value)}`, 3000)
   if (name === 'file') {
     problem = null
   } else if (name === 'failed' || name === 'broken') {
@@ -106,11 +115,11 @@ function changed(name, value) {
 
 // A word in the corner of the video says what a key or the wheel did.
 let fading
-function note(text) {
+function note(text, stays = 1200) {
   $('note').textContent = text
   $('note').hidden = false
   clearTimeout(fading)
-  fading = setTimeout(() => { $('note').hidden = true }, 1200)
+  fading = setTimeout(() => { $('note').hidden = true }, stays)
 }
 
 const KINDS = ['Video and audio', 'Video', 'Audio', 'Playlists', 'All files']
@@ -237,12 +246,28 @@ function showList() {
 function reportSide() {
   api.listArea(Math.round(side.getBoundingClientRect().width * devicePixelRatio))
 }
+function showTab() {
+  $('listPane').hidden = tab !== 'list'
+  $('pastPane').hidden = tab !== 'past'
+  $('tabList').setAttribute('aria-selected', String(tab === 'list'))
+  $('tabPast').setAttribute('aria-selected', String(tab === 'past'))
+}
 function setList(open, keep = true) {
   side.hidden = !open
-  if (keep) api.setSetting('list', open ? 'open' : 'closed')
+  if (keep) api.setSetting('list', open ? (tab === 'past' ? 'past' : 'open') : 'closed')
+  showTab()
   reportSide()
   show()
 }
+// Shows this half of the panel. Asked for again while it shows, the panel closes.
+function openTab(name) {
+  if (full) return
+  if (!side.hidden && tab === name) return setList(false)
+  tab = name
+  setList(true)
+}
+$('tabList').onclick = () => side.hidden || tab !== 'list' ? openTab('list') : null
+$('tabPast').onclick = () => side.hidden || tab !== 'past' ? openTab('past') : null
 
 $('listBtn').onclick = () => setList(side.hidden)
 $('prevBtn').onclick = () => api.previous()
@@ -279,6 +304,66 @@ addEventListener('mouseup', () => {
   markRows()
 })
 $('items').addEventListener('dblclick', (e) => rowOf(e.target) >= 0 && api.playItem(rowOf(e.target)))
+
+// ---- History ----
+
+const dayOf = (ms) => new Date(ms).toLocaleDateString(language === 'ar' ? 'ar-u-nu-latn' : 'en', { day: 'numeric', month: 'short' })
+const pastOf = (el) => Number(el?.closest?.('#past li')?.dataset.i ?? -1)
+
+function showPast() {
+  const words = $('search').value.trim().toLowerCase()
+  const found = past.map((item, i) => [item, i]).filter(([item]) => item.name.toLowerCase().includes(words))
+  $('past').replaceChildren(...found.map(([item, i]) => {
+    const li = document.createElement('li')
+    li.dataset.i = i
+    li.classList.toggle('picked', i === pickedPast)
+    li.classList.toggle('gone', missing.has(i))
+    const where = item.at > 0 ? `${clock(item.at)} / ${clock(item.length)}` : ''
+    const sub = missing.has(i) ? t('File not found') : [where, dayOf(item.when)].filter(Boolean).join(' · ')
+    li.append(
+      Object.assign(document.createElement('span'), { className: 'name', textContent: item.name, title: item.name, dir: 'auto' }),
+      Object.assign(document.createElement('span'), { className: 'sub', textContent: sub })
+    )
+    return li
+  }))
+  $('pastEmpty').textContent = t(past.length ? 'Nothing found.' : 'What you play will be listed here.')
+  $('pastEmpty').hidden = found.length > 0
+  // On the start page: one click goes on with the newest file, when it was stopped halfway.
+  const last = past[0]
+  $('continueBtn').hidden = !(last?.at > 0) || missing.has(0)
+  $('continueBtn').textContent = last ? `${t('Continue')}: ${last.name} (${clock(last.at)})` : ''
+}
+
+// The list shows at once. Which files are gone comes a moment later, because a slow disk takes its time.
+async function loadPast() {
+  past = (await api.past()) ?? []
+  if (pickedPast !== null && pickedPast >= past.length) pickedPast = null
+  showPast()
+  missing = new Set((await api.pastMissing()) ?? [])
+  showPast()
+}
+
+$('search').oninput = showPast
+$('continueBtn').onclick = () => api.playPast(0)
+$('past').addEventListener('mousedown', (e) => {
+  if (pastOf(e.target) < 0) return
+  pickedPast = pastOf(e.target)
+  for (const li of $('past').children) li.classList.toggle('picked', Number(li.dataset.i) === pickedPast)
+})
+$('past').addEventListener('dblclick', (e) => pastOf(e.target) >= 0 && api.playPast(pastOf(e.target)))
+$('forgetBtn').onclick = () => past.length && $('sure').showModal()
+$('sureBtn').onclick = () => {
+  api.clearHistory()
+  $('sure').close()
+}
+$('keepBtn').onclick = () => $('sure').close()
+
+function pastMenu(index, x, y) {
+  openMenu([
+    [t('Play'), '', () => api.playPast(index), missing.has(index) ? 'off' : ''],
+    [t('Remove from history'), 'Delete', () => api.removePast(index)]
+  ], x, y)
+}
 
 function move(index, by) {
   picked = index + by
@@ -340,7 +425,8 @@ function mainMenu(x, y) {
     null,
     [t(now.mute ? 'Sound on' : 'Sound off'), 'M', toggleMute],
     [t(full ? 'Leave full screen' : 'Full screen'), 'F', () => setFull(!full)],
-    [t('Playlist'), 'L', () => setList(side.hidden), full ? 'off' : ''],
+    [t('Playlist'), 'L', () => openTab('list'), full ? 'off' : ''],
+    [t('History'), 'H', () => openTab('past'), full ? 'off' : ''],
     null,
     [t('Shortcuts'), 'F1', showKeys],
     [t('Settings'), '', () => $('settings').showModal()]
@@ -354,14 +440,16 @@ speedBtn.onclick = () => {
 addEventListener('contextmenu', (e) => {
   e.preventDefault()
   if (e.target.closest('dialog')) return
-  rowOf(e.target) >= 0 ? rowMenu(rowOf(e.target), e.clientX, e.clientY) : mainMenu(e.clientX, e.clientY)
+  if (rowOf(e.target) >= 0) return rowMenu(rowOf(e.target), e.clientX, e.clientY)
+  if (pastOf(e.target) >= 0) return pastMenu(pastOf(e.target), e.clientX, e.clientY)
+  if (!e.target.closest('input')) mainMenu(e.clientX, e.clientY)
 })
 addEventListener('mousedown', (e) => {
   if (!e.target.closest('#menu, #speedBtn')) closeMenu()
 })
 addEventListener('blur', closeMenu)
 // A click on a button of the bar leaves the keys with the player, not with that button.
-for (const bar of [$('bar'), $('sideBar')]) bar.addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault())
+for (const bar of [$('bar'), $('sideBar'), $('tabs'), $('pastBar')]) bar.addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault())
 
 // ---- Jump to a time ----
 
@@ -414,16 +502,23 @@ const KEYS = {
   KeyN: [() => playing() && api.next()],
   PageUp: [() => playing() && api.previous()],
   KeyP: [() => playing() && api.previous()],
-  KeyL: [() => !full && setList(side.hidden)],
-  Delete: [() => picked !== null && !side.hidden && api.removeItem(picked)],
+  KeyL: [() => openTab('list')],
+  KeyH: [() => openTab('past')],
+  Delete: [() => {
+    if (side.hidden) return
+    if (tab === 'list' && picked !== null) api.removeItem(picked)
+    if (tab === 'past' && pickedPast !== null) api.removePast(pickedPast)
+  }],
   KeyG: [null, askTime],
   KeyO: [null, openFile]
 }
 // Holding these down does nothing more.
-const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'Delete']
+const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'KeyH', 'Delete']
 
 addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]') || e.altKey || e.metaKey) return
+  // While the user types in the search box, the keys are letters.
+  if (document.activeElement?.id === 'search') return e.code === 'Escape' && document.activeElement.blur()
   if (e.code === 'Escape') return menu.hidden ? full && setFull(false) : closeMenu()
   // A button or slider reached with Tab keeps its own keys.
   const at = document.activeElement
@@ -467,6 +562,7 @@ const SHORTCUTS = [
   [['PageDown', '~or', 'N'], 'Next file'],
   [['PageUp', '~or', 'P'], 'Previous file'],
   [['L'], 'Playlist'],
+  [['H'], 'History'],
   [['Delete'], 'Remove from the playlist'],
   [['F', '~or', 'Double-click'], 'Full screen'],
   [['Esc'], 'Leave full screen, close a menu'],
@@ -511,6 +607,7 @@ function setLanguage(code) {
   $('language').value = code
   $('theme').replaceChildren(...THEMES.map(([text, value]) => new Option(t(text), value)))
   $('theme').value = theme
+  showPast()
   show()
 }
 
@@ -541,7 +638,11 @@ async function begin() {
   $('version').textContent = kept.version ?? ''
   setLanguage(kept.language === 'ar' ? 'ar' : 'en')
   if (kept.language !== 'ar' && kept.language !== 'en') $('welcome').showModal()
-  if (kept.list === 'open') setList(true, false)
+  if (kept.list === 'open' || kept.list === 'past') {
+    tab = kept.list === 'past' ? 'past' : 'list'
+    setList(true, false)
+  }
+  loadPast()
   await api.onChange(changed)
   api.ready()
 }

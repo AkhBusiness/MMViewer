@@ -9,6 +9,11 @@
 <body>
 <div id="main">
 <aside id="side" hidden>
+  <div id="tabs" role="tablist">
+    <button id="tabList" role="tab" data-t>Playlist</button>
+    <button id="tabPast" role="tab" data-t>History</button>
+  </div>
+  <div id="listPane" class="pane">
   <div id="sideBar" class="row">
     <button id="addBtn" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
     <button id="addFolderBtn" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18V6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h9A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18ZM12 11v5M9.5 13.5h5"/></svg></button>
@@ -19,12 +24,22 @@
   </div>
   <ol id="items"></ol>
   <p id="empty" data-t>Drop files or folders here</p>
+  </div>
+  <div id="pastPane" class="pane" hidden>
+  <div id="pastBar" class="row">
+    <button id="forgetBtn" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12.5h8L17 7M10.5 10.5v6M13.5 10.5v6"/></svg></button>
+    <input id="search" type="text" dir="auto" autocomplete="off" spellcheck="false">
+  </div>
+  <ol id="past"></ol>
+  <p id="pastEmpty"></p>
+  </div>
 </aside>
 <div id="stage">
   <p id="note" role="status" dir="auto" hidden></p>
   <div id="start" class="middle">
     <img src="common/icon.svg" alt="" width="72" height="72">
     <button id="startBtn" class="primary" data-t>Open a file</button>
+    <button id="continueBtn" dir="auto" hidden></button>
     <p id="hint" data-t>or drop a file here</p>
     <p id="message" role="status" hidden></p>
   </div>
@@ -88,6 +103,15 @@
   <div id="keyList"></div>
   <div class="row buttons">
     <button id="keysClose" class="primary" data-t>Close</button>
+  </div>
+</dialog>
+
+<dialog id="sure">
+  <h2 data-t>Clear the whole history?</h2>
+  <p data-t>Your files stay where they are. The places where you stopped are forgotten.</p>
+  <div class="row buttons">
+    <button id="sureBtn" class="primary" data-t>Clear history</button>
+    <button id="keepBtn" data-t>Cancel</button>
   </div>
 </dialog>
 

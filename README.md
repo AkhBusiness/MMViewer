@@ -13,6 +13,7 @@ MMViewer is new. What it can do so far:
 - Speed from 0.25× to 4×, one picture at a time, and jumping to a time
 - Playlist: several files or a whole folder, next and previous, repeat and shuffle, drag to change the order, save and open playlists (M3U)
 - When a file ends, the next one in its folder plays by itself
+- Continues every file where you stopped it, and keeps a history of what you played, with search
 - Light and dark theme
 - Remembers its window, volume and language
 
