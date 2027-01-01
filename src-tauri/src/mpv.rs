@@ -136,7 +136,8 @@ const OPTIONS: &[(&str, &str)] = &[
     ("sub-font", "Segoe UI"),
     // Downloading is MMGrab's job.
     ("ytdl", "no"),
-    ("volume-max", "100"),
+    // Up to twice as loud as the file is.
+    ("volume-max", "200"),
     ("audio-client-name", "MMViewer"),
 ];
 

@@ -17,7 +17,7 @@ const THEMES = [['Same as Windows', 'system'], ['Light', 'light'], ['Dark', 'dar
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4]
 
 // What the app last said. Nothing here is guessed by the page.
-const now = { file: null, video: true, 'time-pos': 0, duration: 0, pause: false, mute: false, volume: 100, speed: 1, 'eof-reached': false, 'sub-delay': 0, 'sub-scale': 1, 'sub-pos': 100 }
+const now = { file: null, video: true, 'time-pos': 0, duration: 0, pause: false, mute: false, volume: 100, speed: 1, 'eof-reached': false, 'sub-delay': 0, 'sub-scale': 1, 'sub-pos': 100, 'audio-delay': 0 }
 let dragging = false
 let full = false
 let problem = null // kept in English, so that it can be shown again in the other language
@@ -27,11 +27,14 @@ let list = { names: [], now: null, repeat: 'off', shuffle: false }
 let picked = null
 // The half of the left panel that shows: 'list' or 'past'. And what was played, newest first.
 let tab = 'list'
-const TABS = { list: 'Playlist', past: 'History', subs: 'Subtitles' }
+const TABS = { list: 'Playlist', past: 'History', subs: 'Subtitles', sound: 'Sound' }
 // The subtitle and sound tracks of the file, and how the subtitles look.
 let tracks = []
 let subColor = '#FFFFFF'
 let subLetters = 'auto'
+// Where the sound can go, and whether loud and quiet parts are evened out.
+let devices = { all: [], chosen: 'auto' }
+let even = false
 let past = []
 let missing = new Set()
 let pickedPast = null
@@ -90,7 +93,7 @@ function show() {
   seek.max = now.duration || 0
   if (!dragging) seek.value = now['time-pos'] || 0
   time.textContent = `${clock(dragging ? Number(seek.value) : now['time-pos'])} / ${clock(now.duration)}`
-  if (document.activeElement !== volume) volume.value = now.volume
+  if (document.activeElement !== volume) volume.value = Math.min(100, now.volume)
 }
 
 function changed(name, value) {
@@ -105,7 +108,12 @@ function changed(name, value) {
   if (name === 'history') return loadPast()
   if (name === 'tracks') {
     tracks = value
+    showSound()
     return showSubs()
+  }
+  if (name === 'speakers') {
+    devices = value
+    return showSound()
   }
   if (name === 'continued') return note(`${t('Continued from')} ${clock(value)}`, 3000)
   if (name === 'file') {
@@ -120,6 +128,7 @@ function changed(name, value) {
   if (Date.now() - (touched[name] ?? 0) < 700) return
   now[name] = value
   if (name.startsWith('sub-')) showSubs()
+  if (name === 'audio-delay' || name === 'volume') showSound()
   show()
 }
 // When the user last changed a value here, by its name.
@@ -150,9 +159,12 @@ function toggleMute() {
 }
 
 function setVolume(level) {
-  change('volume', Math.min(100, Math.max(0, Math.round(level))))
+  // Up to twice as loud. Going up, it stops at 100 first.
+  const stop = now.volume < 100 && level > 100 ? 100 : level
+  change('volume', Math.min(200, Math.max(0, Math.round(stop))))
   api.volume(now.volume)
   note(`${t('Volume')} ${now.volume}%`)
+  showSound()
   show()
 }
 
@@ -428,6 +440,65 @@ function subsMenu(x, y) {
   ], x, y)
 }
 
+// ---- Sound ----
+
+const sounds = () => tracks.filter((track) => track.kind === 'audio')
+
+function showSound() {
+  const all = sounds()
+  $('soundTracks').replaceChildren(...(all.length || !playing()
+    ? all.map((track, i) => choice(trackName(track, i), track.chosen, () => pickSound(track.id)))
+    : [Object.assign(document.createElement('p'), { textContent: t('This file has no sound.') })]))
+  $('speakers').replaceChildren(...(devices.all ?? []).map((one) => new Option(one.name === 'auto' ? t('Same as Windows') : one.description, one.name)))
+  $('speakers').value = devices.chosen ?? 'auto'
+  if (document.activeElement !== $('loud')) $('loud').value = now.volume
+  $('loudText').textContent = `${Math.round(now.volume)}%`
+  $('even').checked = even
+  $('soundDelay').textContent = seconds(now['audio-delay'] || 0)
+  tip($('soundEarlier'), 'Earlier')
+  tip($('soundLater'), 'Later')
+}
+
+function pickSound(id) {
+  for (const track of sounds()) track.chosen = track.id === id
+  api.sound('track', id)
+  showSound()
+}
+function shiftSound(by) {
+  change('audio-delay', Math.round(((now['audio-delay'] || 0) + by) * 10) / 10)
+  api.sound('delay', now['audio-delay'])
+  note(`${t('Sound timing')}: ${seconds(now['audio-delay'])}`)
+  showSound()
+}
+
+$('speakers').onchange = () => {
+  api.sound('speakers', $('speakers').value)
+  $('speakers').blur()
+}
+$('loud').oninput = () => {
+  change('volume', Number($('loud').value))
+  api.volume(now.volume)
+  showSound()
+  show()
+}
+$('loud').onchange = () => $('loud').blur()
+$('even').onchange = () => {
+  even = $('even').checked
+  api.sound('even', even ? 'on' : 'off')
+  $('even').blur()
+}
+$('soundEarlier').onclick = () => shiftSound(-0.1)
+$('soundLater').onclick = () => shiftSound(0.1)
+$('soundReset').onclick = () => shiftSound(-(now['audio-delay'] || 0))
+
+function soundMenu(x, y) {
+  openMenu([
+    ...sounds().map((track, i) => [trackName(track, i), '', () => pickSound(track.id), track.chosen ? 'chosen' : '']),
+    null,
+    [t('More'), 'A', () => (side.hidden || tab !== 'sound') && openTab('sound'), full ? 'off' : '']
+  ], x, y)
+}
+
 // ---- History ----
 
 const dayOf = (ms) => new Date(ms).toLocaleDateString(language === 'ar' ? 'ar-u-nu-latn' : 'en', { day: 'numeric', month: 'short' })
@@ -546,6 +617,7 @@ function mainMenu(x, y) {
     [`${t('Speed')}: ${times(now.speed)}`, language === 'ar' ? '‹' : '›', () => speedMenu(x, y)],
     [t('Jump to a time'), 'Ctrl+G', askTime, off],
     [t('Subtitles'), language === 'ar' ? '‹' : '›', () => subsMenu(x, y)],
+    [t('Sound'), language === 'ar' ? '‹' : '›', () => soundMenu(x, y)],
     null,
     [t(now.mute ? 'Sound on' : 'Sound off'), 'M', toggleMute],
     [t(full ? 'Leave full screen' : 'Full screen'), 'F', () => setFull(!full)],
@@ -573,7 +645,7 @@ addEventListener('mousedown', (e) => {
 })
 addEventListener('blur', closeMenu)
 // A click on a button of the bar leaves the keys with the player, not with that button.
-for (const bar of [$('bar'), $('sideBar'), $('tabs'), $('pastBar'), $('subsPane')]) bar.addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault())
+for (const bar of [$('bar'), $('sideBar'), $('tabs'), $('pastBar'), $('subsPane'), $('soundPane')]) bar.addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault())
 
 // ---- Jump to a time ----
 
@@ -629,6 +701,9 @@ const KEYS = {
   KeyL: [() => openTab('list')],
   KeyH: [() => openTab('past')],
   KeyS: [() => openTab('subs')],
+  KeyA: [() => openTab('sound')],
+  KeyJ: [() => shiftSound(-0.1)],
+  KeyK: [() => shiftSound(0.1)],
   KeyV: [toggleSubs],
   KeyZ: [() => shiftSubs(-0.1)],
   KeyX: [() => shiftSubs(0.1)],
@@ -641,7 +716,7 @@ const KEYS = {
   KeyO: [null, openFile]
 }
 // Holding these down does nothing more.
-const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'KeyH', 'KeyS', 'KeyV', 'Delete']
+const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'KeyH', 'KeyS', 'KeyA', 'KeyV', 'Delete']
 
 addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]') || e.altKey || e.metaKey) return
@@ -694,6 +769,8 @@ const SHORTCUTS = [
   [['V'], 'Subtitles on or off'],
   [['Z', 'X'], 'Subtitles earlier or later'],
   [['S'], 'Subtitles'],
+  [['J', 'K'], 'Sound earlier or later'],
+  [['A'], 'Sound'],
   [['Delete'], 'Remove from the playlist'],
   [['F', '~or', 'Double-click'], 'Full screen'],
   [['Esc'], 'Leave full screen, close a menu'],
@@ -740,6 +817,7 @@ function setLanguage(code) {
   $('theme').value = theme
   showPast()
   showSubs()
+  showSound()
   showTab()
   show()
 }
@@ -773,6 +851,7 @@ async function begin() {
   if (kept.language !== 'ar' && kept.language !== 'en') $('welcome').showModal()
   if (/^#[0-9a-f]{6}$/i.test(kept.sub_color ?? '')) subColor = kept.sub_color.toUpperCase()
   if (LETTERS.some(([, value]) => value === kept.sub_letters)) subLetters = kept.sub_letters
+  even = kept.even === 'on'
   if (kept.list && kept.list !== 'closed') {
     tab = kept.list in TABS ? kept.list : 'list'
     setList(true, false)

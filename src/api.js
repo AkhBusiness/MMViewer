@@ -22,6 +22,7 @@ window.api = {
   clearHistory: () => call('clear_history'),
   subtitle: (what, value) => call('subtitle', { what, value: String(value) }),
   openSubtitle: (names) => call('open_subtitle', { names }),
+  sound: (what, value) => call('sound', { what, value: String(value) }),
   listArea: (width) => call('list_area', { width }),
   togglePlay: () => call('toggle_play'),
   seek: (to, exact) => call('seek', { to, exact }),

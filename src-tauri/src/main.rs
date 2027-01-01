@@ -144,6 +144,8 @@ fn start(app: &AppHandle, shared: &Shared, mpv: &Mpv, index: usize) {
     // A track chosen by hand and a changed timing belong to the file before.
     mpv.set("sid", if shared.settings.get("subs").is_some_and(|s| s == "off") { "no" } else { "auto" });
     mpv.set("sub-delay", "0");
+    mpv.set("aid", "auto");
+    mpv.set("audio-delay", "0");
     let file = file.to_string_lossy();
     match from {
         Some(at) => mpv.command(&["loadfile", &file, "replace", "-1", &format!("start={at:.3}")]),
@@ -222,6 +224,15 @@ fn tracks(mpv: &Mpv) -> Value {
         .collect()
 }
 
+/// Where the sound can go, and where it goes now. "auto" is what Windows itself uses.
+fn speakers(mpv: &Mpv) -> Value {
+    let all: Value = mpv.get("audio-device-list").and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    json!({ "all": all, "chosen": mpv.get("audio-device") })
+}
+
+/// Makes quiet parts louder and loud parts quieter, a little at a time.
+const EVEN: &str = "lavfi=[dynaudnorm=g=5:f=250:r=0.9:p=0.5]";
+
 /// Says which file is playing, and whether it has a picture. A song without a cover has none.
 fn announce(app: &AppHandle, mpv: &Mpv) {
     let name = mpv.get("filename").unwrap_or_default();
@@ -234,8 +245,9 @@ fn announce(app: &AppHandle, mpv: &Mpv) {
 #[tauri::command(async)]
 fn ready(app: AppHandle, shared: State<Shared>) {
     let Some(mpv) = shared.engine.get() else { return tell(&app, "broken", Value::Null) };
-    mpv.watch(&["time-pos", "duration", "volume", "speed", "sub-delay", "sub-scale", "sub-pos"], &["pause", "mute", "eof-reached"], &["track-list"]);
+    mpv.watch(&["time-pos", "duration", "volume", "speed", "sub-delay", "sub-scale", "sub-pos", "audio-delay"], &["pause", "mute", "eof-reached"], &["track-list", "audio-device-list"]);
     show_list(&app, &shared);
+    tell(&app, "speakers", speakers(mpv));
     if shared.failed.load(Ordering::Acquire) {
         tell(&app, "failed", Value::Null);
     } else if mpv.get("idle-active").as_deref() == Some("no") {
@@ -330,6 +342,33 @@ fn subtitle(what: String, value: String, shared: State<Shared>) {
             mpv.set("sub-codepage", &value);
             mpv.command(&["sub-reload"]);
             keep("sub_letters", &value);
+        }
+        _ => {}
+    }
+}
+
+/// Changes one thing about the sound. What is meant for every file is kept in the settings.
+#[tauri::command(async)]
+fn sound(what: String, value: String, app: AppHandle, shared: State<Shared>) {
+    let Some(mpv) = shared.engine.get() else { return };
+    let number = value.parse::<f64>().ok();
+    match (what.as_str(), number) {
+        ("track", Some(_)) => {
+            mpv.set("aid", &value);
+        }
+        // Seconds, later or earlier. Only for this file.
+        ("delay", Some(delay)) => {
+            mpv.set("audio-delay", &format!("{:.1}", delay.clamp(-10.0, 10.0)));
+        }
+        ("even", _) if value == "on" || value == "off" => {
+            mpv.set("af", if value == "on" { EVEN } else { "" });
+            let _ = shared.settings.set("even", &value);
+        }
+        // Only one that is there. A name that is not would leave the file without sound.
+        ("speakers", _) if speakers(mpv)["all"].as_array().is_some_and(|all| all.iter().any(|one| one["name"] == value)) => {
+            mpv.set("audio-device", &value);
+            let _ = shared.settings.set("speakers", &value);
+            tell(&app, "speakers", speakers(mpv));
         }
         _ => {}
     }
@@ -524,7 +563,7 @@ fn speed(to: f64, shared: State<Shared>) {
 #[tauri::command(async)]
 fn volume(level: f64, shared: State<Shared>) {
     let Some(mpv) = shared.engine.get() else { return };
-    mpv.set("volume", &format!("{:.0}", level.clamp(0.0, 100.0)));
+    mpv.set("volume", &format!("{:.0}", level.clamp(0.0, 200.0)));
     if level > 0.0 {
         mpv.set("mute", "no");
     }
@@ -553,7 +592,7 @@ fn stage(x: i32, y: i32, width: i32, height: i32, shared: State<Shared>) {
 
 /// What the page may keep in the settings file, and what else it is told of it.
 const CHOICES: [&str; 3] = ["language", "theme", "list"];
-const TOLD: [&str; 2] = ["sub_color", "sub_letters"];
+const TOLD: [&str; 3] = ["sub_color", "sub_letters", "even"];
 
 #[tauri::command]
 fn settings(app: AppHandle, shared: State<Shared>) -> HashMap<&'static str, String> {
@@ -624,6 +663,7 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
                     }
                 }
                 Event::Changed(name, _) if name == "track-list" => tell(&app, "tracks", tracks(mpv)),
+                Event::Changed(name, _) if name == "audio-device-list" => tell(&app, "speakers", speakers(mpv)),
                 Event::Changed(name, value) => {
                     if name == "time-pos" {
                         let now = value.as_f64().unwrap_or(f64::NAN);
@@ -759,12 +799,12 @@ fn close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
 fn main() {
     #[cfg(debug_assertions)]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, sound,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting, probe
     ]);
     #[cfg(not(debug_assertions))]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, sound,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting
     ]);
     app
@@ -779,7 +819,7 @@ fn main() {
             let kept_in = if testing { "MMViewer-Test" } else { "MMViewer" };
             let settings = Settings::new(kept_in);
             let list = Playlist::new(settings.get("repeat"), settings.get("shuffle").is_some_and(|s| s == "on"));
-            let volume = settings.get("volume").and_then(|v| v.parse::<f64>().ok()).filter(|v| (0.0..=100.0).contains(v));
+            let volume = settings.get("volume").and_then(|v| v.parse::<f64>().ok()).filter(|v| (0.0..=200.0).contains(v));
             let mute = settings.get("mute").filter(|m| m == "yes");
             let again = (list.repeat == "one").then(|| ("loop-file", "inf".to_owned()));
             // How the subtitles look, as the user left it.
@@ -790,7 +830,9 @@ fn main() {
                 ("sub-codepage", settings.get("sub_letters").filter(|l| LETTERS.contains(&l.as_str()))),
             ];
             let subtitles = subtitles.into_iter().filter_map(|(name, value)| Some((name, value?)));
-            let remembered = volume.map(|v| ("volume", v.to_string())).into_iter().chain(mute.map(|m| ("mute", m))).chain(again).chain(subtitles).collect();
+            let even = settings.get("even").filter(|e| e == "on").map(|_| ("af", EVEN.to_owned()));
+            let wanted_speakers = settings.get("speakers");
+            let remembered = volume.map(|v| ("volume", v.to_string())).into_iter().chain(mute.map(|m| ("mute", m))).chain(again).chain(subtitles).chain(even).collect();
             let folder = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf())).unwrap_or_default();
             let engine = Arc::new(Engine::start(folder.join("libmpv-2.dll"), remembered));
 
@@ -815,6 +857,12 @@ fn main() {
             let stage = Stage::new(window.hwnd()?.0);
             if let (Some(stage), Some(mpv)) = (&stage, engine.get()) {
                 mpv.set("wid", &stage.id());
+            }
+            // The speakers chosen the last time, if they are still there.
+            if let (Some(wanted), Some(mpv)) = (wanted_speakers, engine.get()) {
+                if speakers(mpv)["all"].as_array().is_some_and(|all| all.iter().any(|one| one["name"] == wanted.as_str())) {
+                    mpv.set("audio-device", &wanted);
+                }
             }
             app.manage(Shared {
                 engine: engine.clone(),

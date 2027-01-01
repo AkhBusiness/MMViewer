@@ -15,6 +15,7 @@ MMViewer is new. What it can do so far:
 - When a file ends, the next one in its folder plays by itself
 - Continues every file where you stopped it, and keeps a history of what you played, with search
 - Subtitles: inside the video or from a file (found by itself beside the video, opened, or dropped), with size, height, color and timing. Arabic is shown right, also from old files that are not UTF-8
+- Sound: choosing the audio track and the speakers, up to twice as loud, even loudness for films with quiet talk and loud action, and timing
 - Light and dark theme
 - Remembers its window, volume and language
 
