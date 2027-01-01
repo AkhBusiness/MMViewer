@@ -122,3 +122,11 @@ kbd { display: inline-block; min-width: 24px; padding: 0 7px; border: 1px solid 
 .hint { font-size: 12px; color: var(--muted); }
 /* Arabic text inside the panel keeps its own direction, so that its full stop is at the right end. */
 .form label, .form p, .form .check span { unicode-bidi: plaintext; }
+.form .first { margin-top: 6px; }
+.form .last { margin-top: 14px; }
+#shapes { gap: 4px; }
+#shapes button { padding: 0 8px; }
+#shapes button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* A zoomed picture can be moved with the mouse. */
+body.zoomed #stage { cursor: grab; }
+body.zoomed.moving #stage { cursor: grabbing; }

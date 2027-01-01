@@ -31,6 +31,48 @@ struct RawEndFile {
     error: c_int,
 }
 
+/// An answer of the engine that has parts: here, the picture of the video and what is known of it.
+#[repr(C)]
+struct Node {
+    value: NodeValue,
+    format: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union NodeValue {
+    text: *mut c_char,
+    whole: i64,
+    list: *mut NodeList,
+    bytes: *mut ByteArray,
+}
+
+#[repr(C)]
+struct NodeList {
+    count: c_int,
+    values: *mut Node,
+    keys: *mut *mut c_char,
+}
+
+#[repr(C)]
+struct ByteArray {
+    data: *mut c_void,
+    size: usize,
+}
+
+const WHOLE: c_int = 4;
+const MAP: c_int = 8;
+const BYTES: c_int = 9;
+
+/// A picture of the video: four bytes for every dot (blue, green, red, one unused), row after row
+/// from the top. A row is `stride` bytes long, which can be more than the dots need.
+pub struct Frame {
+    pub width: usize,
+    pub height: usize,
+    pub stride: usize,
+    pub pixels: Vec<u8>,
+}
+
 const NO_VALUE: c_int = 0;
 const FLAG: c_int = 3;
 const DOUBLE: c_int = 5;
@@ -76,6 +118,8 @@ api! {
     observe_property(Handle, u64, *const c_char, c_int) -> c_int;
     unobserve_property(Handle, u64) -> c_int;
     wait_event(Handle, f64) -> *mut RawEvent;
+    command_ret(Handle, *const *const c_char, *mut Node) -> c_int;
+    free_node_contents(*mut Node);
 }
 
 pub enum Event {
@@ -206,6 +250,43 @@ impl Mpv {
         list.push(std::ptr::null());
         // SAFETY: the handle is open, and the list ends with a null.
         self.is_open() && unsafe { (self.api.command)(self.handle, list.as_ptr()) } >= 0
+    }
+
+    /// The picture that is showing now, with its subtitles, in the video's own size.
+    pub fn frame(&self) -> Option<Frame> {
+        if !self.is_open() {
+            return None;
+        }
+        let words = [text("screenshot-raw"), text("subtitles")];
+        let list = [words[0].as_ptr(), words[1].as_ptr(), std::ptr::null()];
+        let mut answer = Node { value: NodeValue { whole: 0 }, format: NO_VALUE };
+        // SAFETY: the handle is open and the list ends with a null. The answer is read as the kinds
+        // its own numbers say, copied, and then given back to the engine to free.
+        unsafe {
+            if (self.api.command_ret)(self.handle, list.as_ptr(), &mut answer) < 0 {
+                return None;
+            }
+            let mut frame = Frame { width: 0, height: 0, stride: 0, pixels: Vec::new() };
+            if answer.format == MAP && !answer.value.list.is_null() {
+                let parts = &*answer.value.list;
+                for index in 0..parts.count.max(0) as usize {
+                    let part = &*parts.values.add(index);
+                    let name = CStr::from_ptr(*parts.keys.add(index)).to_bytes();
+                    match (name, part.format) {
+                        (b"w", WHOLE) => frame.width = part.value.whole.max(0) as usize,
+                        (b"h", WHOLE) => frame.height = part.value.whole.max(0) as usize,
+                        (b"stride", WHOLE) => frame.stride = part.value.whole.max(0) as usize,
+                        (b"data", BYTES) if !part.value.bytes.is_null() => {
+                            let bytes = &*part.value.bytes;
+                            frame.pixels = std::slice::from_raw_parts(bytes.data.cast::<u8>(), bytes.size).to_vec();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            (self.api.free_node_contents)(&mut answer);
+            (!frame.pixels.is_empty()).then_some(frame)
+        }
     }
 
     /// Asks to be told the value now and at every change. Asking again tells all the values again.

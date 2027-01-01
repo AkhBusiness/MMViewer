@@ -16,6 +16,7 @@ MMViewer is new. What it can do so far:
 - Continues every file where you stopped it, and keeps a history of what you played, with search
 - Subtitles: inside the video or from a file (found by itself beside the video, opened, or dropped), with size, height, color and timing. Arabic is shown right, also from old files that are not UTF-8
 - Sound: choosing the audio track and the speakers, up to twice as loud, even loudness for films with quiet talk and loud action, and timing
+- Picture: save or copy a picture of the video, change its shape, zoom and move it, turn it, and set brightness, contrast and color strength. HDR videos are fitted to your screen
 - Light and dark theme
 - Remembers its window, volume and language
 

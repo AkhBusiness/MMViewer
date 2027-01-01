@@ -17,7 +17,7 @@ const THEMES = [['Same as Windows', 'system'], ['Light', 'light'], ['Dark', 'dar
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4]
 
 // What the app last said. Nothing here is guessed by the page.
-const now = { file: null, video: true, 'time-pos': 0, duration: 0, pause: false, mute: false, volume: 100, speed: 1, 'eof-reached': false, 'sub-delay': 0, 'sub-scale': 1, 'sub-pos': 100, 'audio-delay': 0 }
+const now = { file: null, video: true, 'time-pos': 0, duration: 0, pause: false, mute: false, volume: 100, speed: 1, 'eof-reached': false, 'sub-delay': 0, 'sub-scale': 1, 'sub-pos': 100, 'audio-delay': 0, 'video-zoom': 0, 'video-rotate': 0, 'video-pan-x': 0, 'video-pan-y': 0, brightness: 0, contrast: 0, saturation: 0 }
 let dragging = false
 let full = false
 let problem = null // kept in English, so that it can be shown again in the other language
@@ -27,7 +27,7 @@ let list = { names: [], now: null, repeat: 'off', shuffle: false }
 let picked = null
 // The half of the left panel that shows: 'list' or 'past'. And what was played, newest first.
 let tab = 'list'
-const TABS = { list: 'Playlist', past: 'History', subs: 'Subtitles', sound: 'Sound' }
+const TABS = { list: 'Playlist', past: 'History', subs: 'Subtitles', sound: 'Sound', picture: 'Picture' }
 // The subtitle and sound tracks of the file, and how the subtitles look.
 let tracks = []
 let subColor = '#FFFFFF'
@@ -35,6 +35,9 @@ let subLetters = 'auto'
 // Where the sound can go, and whether loud and quiet parts are evened out.
 let devices = { all: [], chosen: 'auto' }
 let even = false
+// The shape given to the picture ('no' is its own), and whether the video is HDR.
+let shape = 'no'
+let hdr = false
 let past = []
 let missing = new Set()
 let pickedPast = null
@@ -116,8 +119,13 @@ function changed(name, value) {
     return showSound()
   }
   if (name === 'continued') return note(`${t('Continued from')} ${clock(value)}`, 3000)
+  if (name === 'hdr') {
+    hdr = value
+    return showPicture()
+  }
   if (name === 'file') {
     problem = null
+    shape = 'no'
   } else if (name === 'failed' || name === 'broken') {
     now.file = null
     problem = name === 'failed' ? 'This file could not be played.' : 'A part of MMViewer is missing. Install it again.'
@@ -129,6 +137,7 @@ function changed(name, value) {
   now[name] = value
   if (name.startsWith('sub-')) showSubs()
   if (name === 'audio-delay' || name === 'volume') showSound()
+  if (name in LOOKS || name.startsWith('video-')) showPicture()
   show()
 }
 // When the user last changed a value here, by its name.
@@ -499,6 +508,126 @@ function soundMenu(x, y) {
   ], x, y)
 }
 
+// ---- Picture ----
+
+const SHAPES = [['Original', 'no'], ['16:9', '16:9'], ['4:3', '4:3'], ['2.35:1', '2.35:1'], ['1:1', '1:1']]
+// The sliders, and what the app calls what they change.
+const LOOKS = { brightness: 'brightness', contrast: 'contrast', saturation: 'color' }
+const zoomed = () => 2 ** (now['video-zoom'] || 0)
+
+function showPicture() {
+  $('hdr').hidden = !hdr || !playing()
+  $('shapes').replaceChildren(...SHAPES.map(([text, value]) => {
+    const b = Object.assign(document.createElement('button'), { textContent: t(text), onclick: () => setShape(value) })
+    b.setAttribute('aria-pressed', String(value === shape))
+    return b
+  }))
+  if (document.activeElement !== $('zoom')) $('zoom').value = zoomed()
+  $('zoomText').textContent = `${Math.round(zoomed() * 100)}%`
+  $('turnText').textContent = `${now['video-rotate'] || 0}°`
+  for (const name of Object.keys(LOOKS)) if (document.activeElement !== $(name)) $(name).value = now[name] || 0
+  tip($('shotsBtn'), 'Open the folder of saved pictures')
+  tip($('turnBtn'), 'Turn')
+  document.body.classList.toggle('zoomed', zoomed() > 1.01 && playing() && now.video)
+}
+
+function setShape(value) {
+  shape = value
+  api.picture('shape', value)
+  showPicture()
+}
+function setZoom(factor) {
+  const zoom = Math.min(4, Math.max(0.5, factor))
+  change('video-zoom', Math.log2(zoom))
+  api.picture('zoom', zoom)
+  // A picture that fits in the window again goes back to its middle.
+  if (zoom <= 1) movePicture(0, 0)
+  showPicture()
+}
+function movePicture(across, down) {
+  change('video-pan-x', across)
+  change('video-pan-y', down)
+  api.picture('move', `${across},${down}`)
+}
+function turn() {
+  change('video-rotate', ((now['video-rotate'] || 0) + 90) % 360)
+  api.picture('turn', now['video-rotate'])
+  note(`${t('Turn')}: ${now['video-rotate']}°`)
+  showPicture()
+}
+function resetPicture() {
+  setShape('no')
+  setZoom(1)
+  change('video-rotate', 0)
+  api.picture('turn', 0)
+  for (const [name, what] of Object.entries(LOOKS)) {
+    change(name, 0)
+    api.picture(what, 0)
+  }
+  showPicture()
+}
+async function savePicture() {
+  if (!playing()) return
+  const name = await api.savePicture()
+  note(name ? `${t('Saved')}: ${name}` : t('The picture could not be saved.'), 3000)
+}
+async function copyPicture() {
+  if (!playing()) return
+  note(t((await api.copyPicture()) ? 'Picture copied' : 'The picture could not be copied.'), 2000)
+}
+
+$('shotBtn').onclick = savePicture
+$('copyBtn').onclick = copyPicture
+$('shotsBtn').onclick = () => api.openPictures()
+$('zoom').oninput = () => setZoom(Number($('zoom').value))
+$('zoom').onchange = () => $('zoom').blur()
+$('turnBtn').onclick = turn
+$('pictureReset').onclick = resetPicture
+for (const [name, what] of Object.entries(LOOKS)) {
+  $(name).oninput = () => {
+    change(name, Number($(name).value))
+    api.picture(what, now[name])
+  }
+  $(name).onchange = () => $(name).blur()
+}
+
+// Dragging a zoomed picture moves it. It cannot be pushed out of the window.
+let grip = null
+stage.addEventListener('mousedown', async (e) => {
+  if (e.button !== 0 || zoomed() <= 1.01 || !playing() || e.target.closest('button')) return
+  const from = { x: e.clientX, y: e.clientY, across: now['video-pan-x'] || 0, down: now['video-pan-y'] || 0 }
+  grip = from
+  const size = await api.pictureSize()
+  if (grip !== from || !size) return
+  const r = stage.getBoundingClientRect()
+  const fit = Math.min(r.width / size[0], r.height / size[1]) * zoomed()
+  Object.assign(from, { wide: size[0] * fit, high: size[1] * fit, room: r })
+})
+addEventListener('mousemove', (e) => {
+  if (!grip?.wide) return
+  document.body.classList.add('moving')
+  const within = (value, shown, all) => Math.min(Math.max(value, -Math.max(0, (all - shown) / 2 / all)), Math.max(0, (all - shown) / 2 / all))
+  movePicture(
+    within(grip.across + (e.clientX - grip.x) / grip.wide, grip.room.width, grip.wide),
+    within(grip.down + (e.clientY - grip.y) / grip.high, grip.room.height, grip.high)
+  )
+})
+addEventListener('mouseup', () => {
+  grip = null
+  document.body.classList.remove('moving')
+})
+
+function pictureMenu(x, y) {
+  const off = playing() ? '' : 'off'
+  openMenu([
+    [t('Save a picture'), 'Ctrl+S', savePicture, off],
+    [t('Copy a picture'), 'Ctrl+C', copyPicture, off],
+    [t('Turn'), 'R', turn, off],
+    null,
+    [t('More'), 'I', () => (side.hidden || tab !== 'picture') && openTab('picture'), full ? 'off' : '']
+  ], x, y)
+}
+
 // ---- History ----
 
 const dayOf = (ms) => new Date(ms).toLocaleDateString(language === 'ar' ? 'ar-u-nu-latn' : 'en', { day: 'numeric', month: 'short' })
@@ -618,6 +747,7 @@ function mainMenu(x, y) {
     [t('Jump to a time'), 'Ctrl+G', askTime, off],
     [t('Subtitles'), language === 'ar' ? '‹' : '›', () => subsMenu(x, y)],
     [t('Sound'), language === 'ar' ? '‹' : '›', () => soundMenu(x, y)],
+    [t('Picture'), language === 'ar' ? '‹' : '›', () => pictureMenu(x, y)],
     null,
     [t(now.mute ? 'Sound on' : 'Sound off'), 'M', toggleMute],
     [t(full ? 'Leave full screen' : 'Full screen'), 'F', () => setFull(!full)],
@@ -645,7 +775,7 @@ addEventListener('mousedown', (e) => {
 })
 addEventListener('blur', closeMenu)
 // A click on a button of the bar leaves the keys with the player, not with that button.
-for (const bar of [$('bar'), $('sideBar'), $('tabs'), $('pastBar'), $('subsPane'), $('soundPane')]) bar.addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault())
+for (const bar of [$('bar'), $('sideBar'), $('tabs'), $('pastBar'), $('subsPane'), $('soundPane'), $('picturePane')]) bar.addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault())
 
 // ---- Jump to a time ----
 
@@ -700,7 +830,10 @@ const KEYS = {
   KeyP: [() => playing() && api.previous()],
   KeyL: [() => openTab('list')],
   KeyH: [() => openTab('past')],
-  KeyS: [() => openTab('subs')],
+  KeyS: [() => openTab('subs'), savePicture],
+  KeyC: [null, copyPicture],
+  KeyR: [turn],
+  KeyI: [() => openTab('picture')],
   KeyA: [() => openTab('sound')],
   KeyJ: [() => shiftSound(-0.1)],
   KeyK: [() => shiftSound(0.1)],
@@ -716,7 +849,7 @@ const KEYS = {
   KeyO: [null, openFile]
 }
 // Holding these down does nothing more.
-const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'KeyH', 'KeyS', 'KeyA', 'KeyV', 'Delete']
+const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'KeyH', 'KeyS', 'KeyA', 'KeyV', 'KeyC', 'KeyR', 'KeyI', 'Delete']
 
 addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]') || e.altKey || e.metaKey) return
@@ -741,11 +874,13 @@ stage.addEventListener('dblclick', (e) => {
 // One notch of the wheel is 100. A touchpad sends many small parts, which are added up.
 let turned = 0
 addEventListener('wheel', (e) => {
-  if (e.target.closest('dialog, #menu, #side') || e.ctrlKey) return
+  if (e.target.closest('dialog, #menu, #side')) return
   turned += e.deltaY
   const notches = Math.trunc(turned / 100)
   if (!notches) return
   turned -= notches * 100
+  // With Ctrl the wheel zooms the picture.
+  if (e.ctrlKey) return setZoom(zoomed() * 1.1 ** -notches)
   setVolume(now.volume - notches * 5)
 }, { passive: true })
 
@@ -771,6 +906,11 @@ const SHORTCUTS = [
   [['S'], 'Subtitles'],
   [['J', 'K'], 'Sound earlier or later'],
   [['A'], 'Sound'],
+  [['Ctrl', 'S'], 'Save a picture of the video'],
+  [['Ctrl', 'C'], 'Copy a picture of the video'],
+  [['R'], 'Turn the picture'],
+  [['Ctrl', 'Mouse wheel'], 'Zoom'],
+  [['I'], 'Picture'],
   [['Delete'], 'Remove from the playlist'],
   [['F', '~or', 'Double-click'], 'Full screen'],
   [['Esc'], 'Leave full screen, close a menu'],
@@ -818,6 +958,7 @@ function setLanguage(code) {
   showPast()
   showSubs()
   showSound()
+  showPicture()
   showTab()
   show()
 }

@@ -2,6 +2,7 @@
 
 mod history;
 mod mpv;
+mod picture;
 mod playlist;
 mod stage;
 mod window;
@@ -91,6 +92,8 @@ struct Shared {
     full: AtomicBool,
     /// A test is running: the window stays behind the others and never takes the keyboard.
     behind: bool,
+    /// Where pictures of the video are saved.
+    pictures: PathBuf,
     /// How wide the playlist is in the window, in screen dots. 0 while it is closed.
     list_width: AtomicI32,
     /// Where something is being dragged: 0 nowhere, 1 over the video, 2 over the playlist.
@@ -146,6 +149,11 @@ fn start(app: &AppHandle, shared: &Shared, mpv: &Mpv, index: usize) {
     mpv.set("sub-delay", "0");
     mpv.set("aid", "auto");
     mpv.set("audio-delay", "0");
+    // So do the shape, the zoom and the turn. Brightness, contrast and color stay until MMViewer closes.
+    mpv.set("video-aspect-override", "no");
+    for name in ["video-zoom", "video-pan-x", "video-pan-y", "video-rotate"] {
+        mpv.set(name, "0");
+    }
     let file = file.to_string_lossy();
     match from {
         Some(at) => mpv.command(&["loadfile", &file, "replace", "-1", &format!("start={at:.3}")]),
@@ -245,7 +253,7 @@ fn announce(app: &AppHandle, mpv: &Mpv) {
 #[tauri::command(async)]
 fn ready(app: AppHandle, shared: State<Shared>) {
     let Some(mpv) = shared.engine.get() else { return tell(&app, "broken", Value::Null) };
-    mpv.watch(&["time-pos", "duration", "volume", "speed", "sub-delay", "sub-scale", "sub-pos", "audio-delay"], &["pause", "mute", "eof-reached"], &["track-list", "audio-device-list"]);
+    mpv.watch(&["time-pos", "duration", "volume", "speed", "sub-delay", "sub-scale", "sub-pos", "audio-delay", "video-zoom", "video-rotate", "video-pan-x", "video-pan-y", "brightness", "contrast", "saturation"], &["pause", "mute", "eof-reached"], &["track-list", "audio-device-list", "video-params"]);
     show_list(&app, &shared);
     tell(&app, "speakers", speakers(mpv));
     if shared.failed.load(Ordering::Acquire) {
@@ -344,6 +352,79 @@ fn subtitle(what: String, value: String, shared: State<Shared>) {
             keep("sub_letters", &value);
         }
         _ => {}
+    }
+}
+
+/// The shapes a video can be given. "no" is its own.
+const SHAPES: [&str; 5] = ["no", "16:9", "4:3", "2.35:1", "1:1"];
+
+/// Changes one thing about the picture.
+#[tauri::command(async)]
+fn picture(what: String, value: String, shared: State<Shared>) {
+    let Some(mpv) = shared.engine.get() else { return };
+    let number = value.parse::<f64>().ok();
+    match (what.as_str(), number) {
+        ("shape", _) if SHAPES.contains(&value.as_str()) => {
+            mpv.set("video-aspect-override", &value);
+        }
+        // 1 is the whole picture in the window, 2 is twice as big. The engine counts in doublings.
+        ("zoom", Some(zoom)) => {
+            mpv.set("video-zoom", &format!("{:.3}", zoom.clamp(0.5, 4.0).log2()));
+        }
+        // How far the picture is moved, as parts of its own size: "across,down".
+        ("move", _) => {
+            let parts: Vec<f64> = value.split(',').filter_map(|part| part.parse().ok()).collect();
+            if let [across, down] = parts[..] {
+                mpv.set("video-pan-x", &format!("{:.4}", across.clamp(-1.0, 1.0)));
+                mpv.set("video-pan-y", &format!("{:.4}", down.clamp(-1.0, 1.0)));
+            }
+        }
+        ("turn", Some(turn)) if [0.0, 90.0, 180.0, 270.0].contains(&turn) => {
+            mpv.set("video-rotate", &format!("{turn:.0}"));
+        }
+        ("brightness" | "contrast" | "color", Some(amount)) => {
+            let name = if what == "color" { "saturation" } else { what.as_str() };
+            mpv.set(name, &format!("{:.0}", amount.clamp(-100.0, 100.0)));
+        }
+        _ => {}
+    }
+}
+
+/// How wide and high the picture is as it is shown, turned and shaped. For moving a zoomed picture.
+#[tauri::command(async)]
+fn picture_size(shared: State<Shared>) -> Option<(f64, f64)> {
+    let mpv = shared.engine.get()?;
+    let read = |name: &str| mpv.get(name).and_then(|value| value.parse::<f64>().ok());
+    let (wide, high) = (read("video-out-params/dw")?, read("video-out-params/dh")?);
+    let turned = read("video-out-params/rotate").is_some_and(|turn| turn as i64 % 180 == 90);
+    Some(if turned { (high, wide) } else { (wide, high) })
+}
+
+/// Saves the picture that is showing as a PNG file. Gives its name, or nothing when it could not be saved.
+#[tauri::command(async)]
+fn save_picture(shared: State<Shared>) -> Option<String> {
+    let mpv = shared.engine.get()?;
+    let video = mpv.get("filename")?;
+    let at = mpv.get("time-pos").and_then(|t| t.parse::<f64>().ok())?;
+    std::fs::create_dir_all(&shared.pictures).ok()?;
+    let file = picture::file_for(&shared.pictures, &video, at);
+    let saved = mpv.command(&["screenshot-to-file", &file.to_string_lossy(), "subtitles"]) && file.is_file();
+    saved.then(|| file.file_name().unwrap_or_default().to_string_lossy().into_owned())
+}
+
+/// Puts the picture that is showing on the clipboard, for pasting into another program.
+#[tauri::command(async)]
+fn copy_picture(shared: State<Shared>) -> bool {
+    let Some(dib) = shared.engine.get().and_then(Mpv::frame).and_then(|frame| picture::as_dib(&frame)) else { return false };
+    // A test leaves the clipboard alone: it is the owner's.
+    shared.behind || picture::copy(&dib)
+}
+
+/// Opens the folder with the saved pictures in Windows.
+#[tauri::command(async)]
+fn open_pictures(shared: State<Shared>) {
+    if !shared.behind && std::fs::create_dir_all(&shared.pictures).is_ok() {
+        let _ = std::process::Command::new("explorer").arg(&shared.pictures).spawn();
     }
 }
 
@@ -664,6 +745,10 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
                 }
                 Event::Changed(name, _) if name == "track-list" => tell(&app, "tracks", tracks(mpv)),
                 Event::Changed(name, _) if name == "audio-device-list" => tell(&app, "speakers", speakers(mpv)),
+                // An HDR video has more light and color than most screens show. The engine fits it to the screen.
+                Event::Changed(name, _) if name == "video-params" => {
+                    tell(&app, "hdr", json!(mpv.get("video-params/gamma").is_some_and(|curve| curve == "pq" || curve == "hlg")));
+                }
                 Event::Changed(name, value) => {
                     if name == "time-pos" {
                         let now = value.as_f64().unwrap_or(f64::NAN);
@@ -799,12 +884,12 @@ fn close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
 fn main() {
     #[cfg(debug_assertions)]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, sound,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, sound, picture, picture_size, save_picture, copy_picture, open_pictures,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting, probe
     ]);
     #[cfg(not(debug_assertions))]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, sound,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, sound, picture, picture_size, save_picture, copy_picture, open_pictures,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting
     ]);
     app
@@ -864,6 +949,8 @@ fn main() {
                     mpv.set("audio-device", &wanted);
                 }
             }
+            // Saved pictures go to the user's Pictures folder. A test keeps its own out of there.
+            let pictures = if testing { std::env::temp_dir().join("MMViewer-Test-Pictures") } else { app.path().picture_dir().unwrap_or_default().join("MMViewer") };
             app.manage(Shared {
                 engine: engine.clone(),
                 stage,
@@ -876,6 +963,7 @@ fn main() {
                 backward: AtomicBool::new(false),
                 full: AtomicBool::new(false),
                 behind,
+                pictures,
                 list_width: AtomicI32::new(0),
                 dragging: AtomicU8::new(0),
                 arrival: Mutex::new((Instant::now() - Duration::from_secs(60), None)),
