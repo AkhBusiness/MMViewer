@@ -7,6 +7,7 @@ mod mpv;
 mod picture;
 mod playlist;
 mod stage;
+mod thumbs;
 mod window;
 
 use history::History;
@@ -37,7 +38,7 @@ struct Engine {
 
 impl Engine {
     fn start(dll: PathBuf, remembered: Vec<(&'static str, String)>) -> Self {
-        Self { starting: Mutex::new(Some(thread::spawn(move || Mpv::start(&dll, &remembered)))), started: OnceLock::new() }
+        Self { starting: Mutex::new(Some(thread::spawn(move || Mpv::start(&dll, mpv::PLAYER, &remembered, true)))), started: OnceLock::new() }
     }
 
     /// None when the engine's file is missing or broken.
@@ -99,6 +100,10 @@ struct Shared {
     test: bool,
     /// Where pictures of the video are saved.
     pictures: PathBuf,
+    /// The second engine, which makes the small pictures for the preview over the seek bar. It is
+    /// made when the first preview is asked for.
+    thumbs: Mutex<Option<thumbs::Thumbs>>,
+    engine_file: PathBuf,
     /// The media keys, and what Windows was last told is playing. `sounding` is whether a file
     /// is open and neither paused nor at its end.
     keys: Option<media::Keys>,
@@ -235,6 +240,8 @@ fn start(app: &AppHandle, shared: &Shared, mpv: &Mpv, index: usize) {
     mpv.set("aid", "auto");
     mpv.set("audio-delay", "0");
     // So do the shape, the zoom and the turn. Brightness, contrast and color stay until MMViewer closes.
+    mpv.set("ab-loop-a", "no");
+    mpv.set("ab-loop-b", "no");
     mpv.set("video-aspect-override", "no");
     for name in ["video-zoom", "video-pan-x", "video-pan-y", "video-rotate"] {
         mpv.set(name, "0");
@@ -317,6 +324,11 @@ fn tracks(mpv: &Mpv) -> Value {
         .collect()
 }
 
+/// The chapters of the file: the title of each, and the second it starts at.
+fn chapters(mpv: &Mpv) -> Value {
+    mpv.get("chapter-list").and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| json!([]))
+}
+
 /// Where the sound can go, and where it goes now. "auto" is what Windows itself uses.
 fn speakers(mpv: &Mpv) -> Value {
     let all: Value = mpv.get("audio-device-list").and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
@@ -338,9 +350,10 @@ fn announce(app: &AppHandle, mpv: &Mpv) {
 #[tauri::command(async)]
 fn ready(app: AppHandle, shared: State<Shared>) {
     let Some(mpv) = shared.engine.get() else { return tell(&app, "broken", Value::Null) };
-    mpv.watch(&["time-pos", "duration", "volume", "speed", "sub-delay", "sub-scale", "sub-pos", "audio-delay", "video-zoom", "video-rotate", "video-pan-x", "video-pan-y", "brightness", "contrast", "saturation"], &["pause", "mute", "eof-reached", "idle-active"], &["track-list", "audio-device-list", "video-params"]);
+    mpv.watch(&["time-pos", "duration", "volume", "speed", "sub-delay", "sub-scale", "sub-pos", "audio-delay", "video-zoom", "video-rotate", "video-pan-x", "video-pan-y", "brightness", "contrast", "saturation", "ab-loop-a", "ab-loop-b", "chapter"], &["pause", "mute", "eof-reached", "idle-active"], &["track-list", "audio-device-list", "video-params", "chapter-list"]);
     show_list(&app, &shared);
     tell(&app, "speakers", speakers(mpv));
+    tell(&app, "chapters", chapters(mpv));
     if shared.failed.load(Ordering::Acquire) {
         tell(&app, "failed", Value::Null);
     } else if mpv.get("idle-active").as_deref() == Some("no") {
@@ -464,6 +477,87 @@ fn subtitle(what: String, value: String, shared: State<Shared>) {
         }
         _ => {}
     }
+}
+
+/// Repeats a part of the file again and again. "a" makes this moment its start, "b" its end, and
+/// "off" stops repeating.
+#[tauri::command(async)]
+fn repeat_part(what: String, shared: State<Shared>) {
+    let Some(mpv) = shared.engine.get() else { return };
+    let now = mpv.get("time-pos").filter(|time| time.parse::<f64>().is_ok());
+    match (what.as_str(), now) {
+        ("a", Some(now)) => {
+            mpv.set("ab-loop-a", &now);
+        }
+        ("b", Some(now)) => {
+            // Without a start, the part begins where the file does.
+            if mpv.get("ab-loop-a").is_none_or(|start| start == "no") {
+                mpv.set("ab-loop-a", "0");
+            }
+            mpv.set("ab-loop-b", &now);
+        }
+        ("off", _) => {
+            mpv.set("ab-loop-a", "no");
+            mpv.set("ab-loop-b", "no");
+        }
+        _ => {}
+    }
+}
+
+/// Goes to the start of a chapter, counted from 0.
+#[tauri::command(async)]
+fn chapter(index: i64, shared: State<Shared>) {
+    if let Some(mpv) = shared.engine.get() {
+        mpv.set("chapter", &index.max(0).to_string());
+    }
+}
+
+/// A small picture of the video at this second, for the preview over the seek bar: four bytes for
+/// how wide it is, four for how high, then four for every dot. Nothing when there is no picture.
+#[tauri::command(async)]
+fn preview(at: f64, shared: State<Shared>) -> tauri::ipc::Response {
+    let picture = || {
+        let file = shared.playing.lock().unwrap().as_ref().filter(|playing| playing.loaded).map(|playing| playing.file.clone())?;
+        if shared.engine.get()?.get("vid").is_none_or(|track| track == "no") {
+            return None;
+        }
+        let mut thumbs = shared.thumbs.lock().unwrap();
+        if thumbs.is_none() {
+            *thumbs = thumbs::Thumbs::new(&shared.engine_file);
+        }
+        let (wide, high, dots) = thumbs.as_mut()?.at(&file, at)?;
+        Some([(wide as u32).to_le_bytes().to_vec(), (high as u32).to_le_bytes().to_vec(), dots].concat())
+    };
+    tauri::ipc::Response::new(picture().unwrap_or_default())
+}
+
+/// What is known about the file that is playing.
+#[tauri::command(async)]
+fn details(shared: State<Shared>) -> Option<Value> {
+    let mpv = shared.engine.get()?;
+    let file = shared.playing.lock().unwrap().as_ref().filter(|playing| playing.loaded).map(|playing| playing.file.clone())?;
+    let text = |name: &str| mpv.get(name);
+    let number = |name: &str| mpv.get(name).and_then(|value| value.parse::<f64>().ok());
+    let all = tracks(mpv);
+    let count = |kind: &str| all.as_array().map_or(0, |all| all.iter().filter(|track| track["kind"] == kind).count());
+    let video = text("vid").is_some_and(|track| track != "no").then(|| {
+        json!({ "kind": text("video-format"), "wide": number("video-params/w"), "high": number("video-params/h"), "rate": number("container-fps"),
+            "hdr": text("video-params/gamma").is_some_and(|curve| curve == "pq" || curve == "hlg") })
+    });
+    let sound = text("aid").is_some_and(|track| track != "no").then(|| {
+        json!({ "kind": text("audio-codec-name"), "channels": number("audio-params/channel-count"), "rate": number("audio-params/samplerate") })
+    });
+    Some(json!({
+        "name": file.file_name().unwrap_or_default().to_string_lossy(),
+        "folder": file.parent().unwrap_or(Path::new("")).to_string_lossy(),
+        "size": file.metadata().ok().map(|facts| facts.len()),
+        "length": number("duration"),
+        "kind": text("file-format"),
+        "video": video,
+        "sound": sound,
+        "sounds": count("audio"),
+        "subtitles": count("sub"),
+    }))
 }
 
 /// The shapes a video can be given. "no" is its own.
@@ -966,6 +1060,7 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
                     }
                 }
                 Event::Changed(name, _) if name == "track-list" => tell(&app, "tracks", tracks(mpv)),
+                Event::Changed(name, _) if name == "chapter-list" => tell(&app, "chapters", chapters(mpv)),
                 Event::Changed(name, _) if name == "audio-device-list" => tell(&app, "speakers", speakers(mpv)),
                 // An HDR video has more light and color than most screens show. The engine fits it to the screen.
                 Event::Changed(name, _) if name == "video-params" => {
@@ -1027,7 +1122,7 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
                         step(&app, &shared, mpv, true);
                     }
                 }
-                Event::Other => {}
+                _ => {}
             }
         }
     });
@@ -1128,12 +1223,12 @@ fn main() {
     }
     #[cfg(debug_assertions)]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, font_names, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, font_names, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window, repeat_part, chapter, preview, details,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting, probe
     ]);
     #[cfg(not(debug_assertions))]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, font_names, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, font_names, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window, repeat_part, chapter, preview, details,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting
     ]);
     app
@@ -1167,7 +1262,8 @@ fn main() {
             let wanted_speakers = settings.get("speakers");
             let remembered = volume.map(|v| ("volume", v.to_string())).into_iter().chain(mute.map(|m| ("mute", m))).chain(again).chain(subtitles).chain(even).collect();
             let folder = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf())).unwrap_or_default();
-            let engine = Arc::new(Engine::start(folder.join("libmpv-2.dll"), remembered));
+            let engine_file = folder.join("libmpv-2.dll");
+            let engine = Arc::new(Engine::start(engine_file.clone(), remembered));
 
             // The page is see-through where the video goes. Shown once it is in its place, so that it does not jump.
             let window = WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?
@@ -1220,6 +1316,8 @@ fn main() {
                 small: Mutex::new(None),
                 test,
                 pictures,
+                thumbs: Mutex::new(None),
+                engine_file,
                 keys: keys.ok(),
                 told: Mutex::default(),
                 sounding: AtomicBool::new(false),

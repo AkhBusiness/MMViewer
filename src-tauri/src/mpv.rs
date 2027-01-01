@@ -79,6 +79,7 @@ const DOUBLE: c_int = 5;
 const SHUTDOWN: c_int = 1;
 const END_FILE: c_int = 7;
 const FILE_LOADED: c_int = 8;
+const SHOWN_AGAIN: c_int = 21;
 const PROPERTY_CHANGE: c_int = 22;
 const ENDED_WITH_ERROR: c_int = 4;
 
@@ -129,6 +130,10 @@ pub enum Event {
     /// The file could not be played.
     Failed,
     Changed(String, Value),
+    /// After a jump, the picture at the new place is there.
+    Shown,
+    /// Nothing happened in the time that was waited.
+    Nothing,
     Other,
 }
 
@@ -147,7 +152,7 @@ fn text(s: &str) -> CString {
 }
 
 /// What MMViewer sets before the engine starts. Names an engine does not know are skipped.
-const OPTIONS: &[(&str, &str)] = &[
+pub const PLAYER: &[(&str, &str)] = &[
     // The engine waits for a file, and stays on the last picture at the end.
     ("idle", "yes"),
     ("keep-open", "yes"),
@@ -189,7 +194,9 @@ const OPTIONS: &[(&str, &str)] = &[
 
 impl Mpv {
     /// None when the engine's file is missing or broken.
-    pub fn start(dll: &Path, remembered: &[(&str, String)]) -> Option<Self> {
+    /// `setup` is how this engine is to work, `remembered` what the user left it with. Only the
+    /// player itself writes a log.
+    pub fn start(dll: &Path, setup: &[(&str, &str)], remembered: &[(&str, String)], log: bool) -> Option<Self> {
         let name: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `name` ends with a zero. The functions are looked up by the names libmpv gives them,
         // and have the shapes its header (client.h, API 2) describes.
@@ -203,14 +210,14 @@ impl Mpv {
             if handle.is_null() {
                 return None;
             }
-            for (name, value) in OPTIONS {
+            for (name, value) in setup {
                 (api.set_option_string)(handle, text(name).as_ptr(), text(value).as_ptr());
             }
             for (name, value) in remembered {
                 (api.set_option_string)(handle, text(name).as_ptr(), text(value).as_ptr());
             }
             // For finding out why a file does not play.
-            if let Some(log) = std::env::var_os("MMVIEWER_LOG") {
+            if let Some(log) = std::env::var_os("MMVIEWER_LOG").filter(|_| log) {
                 (api.set_option_string)(handle, text("log-file").as_ptr(), text(&log.to_string_lossy()).as_ptr());
             }
             if (api.initialize)(handle) < 0 {
@@ -314,14 +321,21 @@ impl Mpv {
 
     /// Waits for the next thing the engine has to say. Only one thread may wait.
     pub fn wait(&self) -> Event {
+        self.wait_for(-1.0)
+    }
+
+    /// The same, but gives up after so many seconds.
+    pub fn wait_for(&self, seconds: f64) -> Event {
         if !self.is_open() {
             return Event::Closed;
         }
         // SAFETY: the handle is open. The event and what it points to stay valid until the next wait,
         // and are read as the kinds their numbers say they are.
         unsafe {
-            let event = &*(self.api.wait_event)(self.handle, -1.0);
+            let event = &*(self.api.wait_event)(self.handle, seconds);
             match event.id {
+                0 => Event::Nothing,
+                SHOWN_AGAIN => Event::Shown,
                 SHUTDOWN => {
                     // The engine waits for this before it closes its window and the sound.
                     self.open.store(false, Ordering::Release);

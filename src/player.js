@@ -17,7 +17,7 @@ const THEMES = [['Same as Windows', 'system'], ['Light', 'light'], ['Dark', 'dar
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4]
 
 // What the app last said. Nothing here is guessed by the page.
-const now = { file: null, video: true, 'time-pos': 0, duration: 0, pause: false, mute: false, volume: 100, speed: 1, 'eof-reached': false, 'sub-delay': 0, 'sub-scale': 1, 'sub-pos': 100, 'audio-delay': 0, 'video-zoom': 0, 'video-rotate': 0, 'video-pan-x': 0, 'video-pan-y': 0, brightness: 0, contrast: 0, saturation: 0 }
+const now = { file: null, video: true, 'time-pos': 0, duration: 0, pause: false, mute: false, volume: 100, speed: 1, 'eof-reached': false, 'sub-delay': 0, 'sub-scale': 1, 'sub-pos': 100, 'audio-delay': 0, 'video-zoom': 0, 'video-rotate': 0, 'video-pan-x': 0, 'video-pan-y': 0, brightness: 0, contrast: 0, saturation: 0, 'ab-loop-a': null, 'ab-loop-b': null, chapter: null }
 let dragging = false
 let full = false
 // The small window on top, and whether the window stays above all others.
@@ -43,6 +43,8 @@ let devices = { all: [], chosen: 'auto' }
 let even = false
 // The shape given to the picture ('no' is its own), and whether the video is HDR.
 let shape = 'no'
+// Where the chapters of the file begin: [{ title, time }].
+let chapters = []
 let hdr = false
 let past = []
 let missing = new Set()
@@ -117,6 +119,10 @@ function changed(name, value) {
     return showList()
   }
   if (name === 'history') return loadPast()
+  if (name === 'chapters') {
+    chapters = value ?? []
+    return showMarks()
+  }
   if (name === 'tracks') {
     tracks = value
     showSound()
@@ -146,6 +152,7 @@ function changed(name, value) {
   if (name.startsWith('sub-')) showSubs()
   if (name === 'audio-delay' || name === 'volume') showSound()
   if (name in LOOKS || name.startsWith('video-')) showPicture()
+  if (name === 'duration' || name.startsWith('ab-loop')) showMarks()
   show()
 }
 // When the user last changed a value here, by its name.
@@ -576,6 +583,145 @@ function soundMenu(x, y) {
   ], x, y)
 }
 
+// ---- Repeating a part, chapters, and the preview over the seek bar ----
+
+const chapterName = (index) => (chapters[index]?.title && chapters[index].title !== '(unnamed)' ? chapters[index].title : t('Chapter {n}', { n: index + 1 }))
+const chapterAt = (time) => chapters.findLastIndex((chapter) => chapter.time <= time + 0.01)
+
+// Small lines where chapters begin, and a colored line for the part that repeats.
+function showMarks() {
+  const all = now.duration || 0
+  const place = (time) => `${Math.min(100, Math.max(0, (time / all) * 100))}%`
+  const marks = []
+  if (all > 0) {
+    for (const chapter of chapters) {
+      if (chapter.time > 0.5) marks.push(Object.assign(document.createElement('i'), { style: `left: ${place(chapter.time)}` }))
+    }
+    const [from, to] = [now['ab-loop-a'], now['ab-loop-b']]
+    if (from !== null) {
+      const part = document.createElement('b')
+      part.style.left = place(Math.min(from, to ?? from))
+      if (to !== null) part.style.width = place(Math.abs(to - from))
+      marks.push(part)
+    }
+  }
+  $('marks').replaceChildren(...marks)
+}
+
+function partStart() {
+  if (!playing()) return
+  api.repeatPart('a')
+  note(`${t('The part starts at')} ${clock(now['time-pos'])}`, 2000)
+}
+function partEnd() {
+  if (!playing()) return
+  api.repeatPart('b')
+  note(`${t('Repeating')}: ${clock(now['ab-loop-a'] ?? 0)} – ${clock(now['time-pos'])}`, 2000)
+}
+function partOff() {
+  api.repeatPart('off')
+  note(t('The part is no longer repeated.'), 2000)
+}
+function toChapter(by) {
+  const to = (now.chapter ?? -1) + by
+  if (playing() && to >= 0 && to < chapters.length) {
+    api.chapter(to)
+    note(chapterName(to), 2000)
+  }
+}
+function chapterMenu(x, y) {
+  openMenu(chapters.map((chapter, i) => [chapterName(i), clock(chapter.time), () => api.chapter(i), i === now.chapter ? 'chosen' : '']), x, y)
+}
+
+// While the mouse is on the seek bar, a small picture shows what is there. One picture is asked
+// for at a time, and always for the newest place.
+let peeking = false, peekWanted = null
+async function peek(time, x) {
+  const inside = chapterAt(time)
+  $('peekText').textContent = clock(time) + (inside >= 0 ? ` · ${chapterName(inside)}` : '')
+  const box = $('peek')
+  box.hidden = false
+  const wide = box.offsetWidth
+  box.style.left = `${Math.max(4, Math.min(x - wide / 2, innerWidth - wide - 4))}px`
+  box.style.bottom = `${innerHeight - seek.getBoundingClientRect().top + 6}px`
+  peekWanted = time
+  if (peeking) return
+  peeking = true
+  while (peekWanted !== null) {
+    const at = peekWanted
+    peekWanted = null
+    const bytes = new Uint8Array((await api.preview(at)) ?? [])
+    const picture = $('peekPicture')
+    picture.hidden = bytes.length <= 8
+    if (bytes.length > 8) {
+      const sizes = new DataView(bytes.buffer)
+      picture.width = sizes.getUint32(0, true)
+      picture.height = sizes.getUint32(4, true)
+      picture.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes.buffer, 8), picture.width, picture.height), 0, 0)
+    }
+  }
+  peeking = false
+}
+seek.addEventListener('mousemove', (e) => {
+  if (!playing() || !now.duration) return
+  const r = seek.getBoundingClientRect()
+  // The knob is 16 wide, so the bar itself starts and ends 8 inside.
+  peek(Math.min(1, Math.max(0, (e.clientX - r.left - 8) / (r.width - 16))) * now.duration, e.clientX)
+})
+seek.addEventListener('mouseleave', () => {
+  peekWanted = null
+  $('peek').hidden = true
+})
+
+// ---- File details ----
+
+const KINDS_OF_VIDEO = { h264: 'H.264', hevc: 'H.265 (HEVC)', av1: 'AV1', vp9: 'VP9', vp8: 'VP8', mpeg4: 'MPEG-4', mpeg2video: 'MPEG-2', wmv3: 'WMV', vc1: 'VC-1' }
+const KINDS_OF_SOUND = { aac: 'AAC', mp3: 'MP3', ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus', dts: 'DTS', flac: 'FLAC', opus: 'Opus', vorbis: 'Vorbis', truehd: 'Dolby TrueHD', pcm_s16le: 'PCM', wmav2: 'WMA' }
+
+async function showDetails() {
+  const file = await api.details()
+  if (!file) return
+  const size = file.size >= 1024 ** 3 ? t('{n} GB', { n: (file.size / 1024 ** 3).toFixed(2) }) : t('{n} MB', { n: (file.size / 1024 ** 2).toFixed(1) })
+  const video = file.video && [
+    KINDS_OF_VIDEO[file.video.kind] ?? (file.video.kind ?? '').toUpperCase(),
+    `${file.video.wide} × ${file.video.high}`,
+    file.video.rate ? t('{n} a second', { n: Number(file.video.rate.toFixed(2)) }) : '',
+    file.video.hdr ? 'HDR' : ''
+  ].filter(Boolean).join(', ')
+  const channels = { 1: t('Mono'), 2: t('Stereo'), 6: '5.1', 8: '7.1' }
+  const sound = file.sound && [
+    KINDS_OF_SOUND[file.sound.kind] ?? (file.sound.kind ?? '').toUpperCase(),
+    channels[file.sound.channels] ?? t('{n} channels', { n: file.sound.channels }),
+    file.sound.rate ? `${file.sound.rate / 1000} kHz` : '',
+    file.sounds > 1 ? t('{n} tracks', { n: file.sounds }) : ''
+  ].filter(Boolean).join(', ')
+  const rows = [
+    ['Name', file.name], ['Folder', file.folder], ['Size', file.size ? size : ''], ['Length', clock(file.length)],
+    ['Kind of file', (file.kind ?? '').split(',')[0].toUpperCase()], ['Video', video || t('None')], ['Sound', sound || t('None')],
+    ['Subtitles', file.subtitles ? String(file.subtitles) : t('None')]
+  ]
+  $('facts').replaceChildren(...rows.filter(([, value]) => value).map(([name, value]) => {
+    const row = document.createElement('tr')
+    row.append(Object.assign(document.createElement('td'), { textContent: t(name) }), Object.assign(document.createElement('td'), { textContent: value }))
+    return row
+  }))
+  if (!$('about').open) $('about').showModal()
+}
+$('aboutClose').onclick = () => $('about').close()
+
+function playMenu(x, y) {
+  const off = playing() ? '' : 'off'
+  openMenu([
+    [`${t('Speed')}: ${times(now.speed)}`, language === 'ar' ? '‹' : '›', () => speedMenu(x, y)],
+    [t('Jump to a time'), 'Ctrl+G', askTime, off],
+    [t('Chapters'), language === 'ar' ? '‹' : '›', () => chapterMenu(x, y), chapters.length ? '' : 'off'],
+    null,
+    [t('Start of the part here'), '[', partStart, off],
+    [t('End of the part here'), ']', partEnd, off],
+    [t('Stop repeating the part'), '\\', partOff, now['ab-loop-a'] === null ? 'off' : '']
+  ], x, y)
+}
+
 // ---- Picture ----
 
 const SHAPES = [['Original', 'no'], ['16:9', '16:9'], ['4:3', '4:3'], ['2.35:1', '2.35:1'], ['1:1', '1:1']]
@@ -832,8 +978,8 @@ function mainMenu(x, y) {
     [t(stopped ? 'Play' : 'Pause'), t('Space'), togglePlay, off],
     [t('Next'), 'PageDown', () => api.next(), off],
     [t('Previous'), 'PageUp', () => api.previous(), off],
-    [`${t('Speed')}: ${times(now.speed)}`, language === 'ar' ? '‹' : '›', () => speedMenu(x, y)],
-    [t('Jump to a time'), 'Ctrl+G', askTime, off],
+    null,
+    [t('Playing'), language === 'ar' ? '‹' : '›', () => playMenu(x, y)],
     [t('Subtitles'), language === 'ar' ? '‹' : '›', () => subsMenu(x, y)],
     [t('Sound'), language === 'ar' ? '‹' : '›', () => soundMenu(x, y)],
     [t('Picture'), language === 'ar' ? '‹' : '›', () => pictureMenu(x, y)],
@@ -842,6 +988,7 @@ function mainMenu(x, y) {
     [t('Window'), language === 'ar' ? '‹' : '›', () => windowMenu(x, y)],
     [t('Playlist'), 'L', () => openTab('list'), full || small ? 'off' : ''],
     [t('History'), 'H', () => openTab('past'), full || small ? 'off' : ''],
+    [t('File details'), 'D', showDetails, off],
     null,
     [t('Shortcuts'), 'F1', showKeys],
     [t('Settings'), '', () => $('settings').showModal()]
@@ -913,9 +1060,9 @@ const KEYS = {
   Period: [() => playing() && api.step(true)],
   Comma: [() => playing() && api.step(false)],
   F1: [showKeys],
-  PageDown: [() => playing() && api.next()],
+  PageDown: [() => playing() && api.next(), () => toChapter(1)],
   KeyN: [() => playing() && api.next()],
-  PageUp: [() => playing() && api.previous()],
+  PageUp: [() => playing() && api.previous(), () => toChapter(-1)],
   KeyP: [() => playing() && api.previous()],
   KeyL: [() => openTab('list')],
   KeyH: [() => openTab('past')],
@@ -924,6 +1071,10 @@ const KEYS = {
   KeyR: [turn],
   KeyI: [() => openTab('picture')],
   KeyT: [() => setTop(!above)],
+  KeyD: [showDetails],
+  BracketLeft: [partStart],
+  BracketRight: [partEnd],
+  Backslash: [partOff],
   KeyW: [() => setSmall(!small)],
   Digit1: [fitWindow],
   Numpad1: [fitWindow],
@@ -942,7 +1093,7 @@ const KEYS = {
   KeyO: [null, openFile]
 }
 // Holding these down does nothing more.
-const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'KeyH', 'KeyS', 'KeyA', 'KeyV', 'KeyC', 'KeyR', 'KeyI', 'KeyT', 'KeyW', 'Digit1', 'Numpad1', 'Delete']
+const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'KeyH', 'KeyS', 'KeyA', 'KeyV', 'KeyC', 'KeyR', 'KeyI', 'KeyT', 'KeyW', 'KeyD', 'BracketLeft', 'BracketRight', 'Backslash', 'Digit1', 'Numpad1', 'Delete']
 
 addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]') || e.altKey || e.metaKey) return
@@ -1011,6 +1162,10 @@ const SHORTCUTS = [
   [['T'], 'Always on top'],
   [['W'], 'Small window on top'],
   [['1'], 'Window as big as the video'],
+  [['[', ']'], 'Repeat a part: its start and its end'],
+  [['\\'], 'Stop repeating the part'],
+  [['Ctrl', 'PageDown', 'PageUp'], 'Next or previous chapter'],
+  [['D'], 'File details'],
   [['Delete'], 'Remove from the playlist'],
   [['F', '~or', 'Double-click'], 'Full screen'],
   [['Esc'], 'Leave full screen, close a menu'],
@@ -1019,7 +1174,7 @@ const SHORTCUTS = [
   [['F1'], 'This list']
 ]
 
-// In two halves side by side, so that the whole list is seen at once.
+// In three parts side by side, so that the whole list is seen at once.
 function showKeys() {
   const lines = SHORTCUTS.map(([keys, what]) => {
     const row = document.createElement('tr')
@@ -1031,8 +1186,8 @@ function showKeys() {
     row.firstChild.append(combo)
     return row
   })
-  const half = Math.ceil(lines.length / 2)
-  $('keyList').replaceChildren(...[lines.slice(0, half), lines.slice(half)].map((part) => {
+  const third = Math.ceil(lines.length / 3)
+  $('keyList').replaceChildren(...[lines.slice(0, third), lines.slice(third, third * 2), lines.slice(third * 2)].map((part) => {
     const table = document.createElement('table')
     table.append(...part)
     return table
