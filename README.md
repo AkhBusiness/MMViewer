@@ -14,7 +14,7 @@ MMViewer is new. What it can do so far:
 - Playlist: several files or a whole folder, next and previous, repeat and shuffle, drag to change the order, save and open playlists (M3U)
 - When a file ends, the next one in its folder plays by itself
 - Continues every file where you stopped it, and keeps a history of what you played, with search
-- Subtitles: inside the video or from a file (found by itself beside the video, opened, or dropped), with size, height, color and timing. Arabic is shown right, also from old files that are not UTF-8
+- Subtitles: inside the video or from a file (found by itself beside the video, opened, or dropped), with size, height, color, font, bold, italic and timing. Arabic is shown right, also from old files that are not UTF-8
 - Sound: choosing the audio track and the speakers, up to twice as loud, even loudness for films with quiet talk and loud action, and timing
 - Picture: save or copy a picture of the video, change its shape, zoom and move it, turn it, and set brightness, contrast and color strength. HDR videos are fitted to your screen
 - Window: a small window that stays on top, always on top, a window as big as the video, media keys and buttons on the taskbar. The screen stays on while a video plays

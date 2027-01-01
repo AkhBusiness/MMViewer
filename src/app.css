@@ -133,3 +133,6 @@ kbd { display: inline-block; min-width: 24px; padding: 0 7px; border: 1px solid 
 /* A zoomed picture can be moved with the mouse. */
 body.zoomed #stage { cursor: grab; }
 body.zoomed.moving #stage { cursor: grabbing; }
+.styles { margin-top: 8px; gap: 4px; }
+.letter { font-size: 16px; font-family: Georgia, "Times New Roman", serif; border-color: var(--line); }
+.letter[aria-pressed="true"] { border-color: var(--accent); }

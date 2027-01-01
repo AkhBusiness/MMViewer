@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod fonts;
 mod history;
 mod media;
 mod mpv;
@@ -375,6 +376,12 @@ fn open_folder(add: bool, window: WebviewWindow, shared: State<Shared>) {
     }
 }
 
+/// The names of the fonts on this PC.
+#[tauri::command(async)]
+fn font_names() -> Vec<String> {
+    fonts::all()
+}
+
 /// Adds a subtitle file to the video that is playing. `names` are the file window's two choices.
 #[tauri::command(async)]
 fn open_subtitle(names: [String; 2], window: WebviewWindow, shared: State<Shared>) {
@@ -429,6 +436,26 @@ fn subtitle(what: String, value: String, shared: State<Shared>) {
         ("color", _) if is_color(&value) => {
             mpv.set("sub-color", &value);
             keep("sub_color", &value);
+        }
+        // The look of the text. Subtitles that bring a look of their own keep it.
+        ("font", _) if fonts::all().contains(&value) => {
+            mpv.set("sub-font", &value);
+            keep("sub_font", &value);
+        }
+        ("bold" | "italic", _) if value == "on" || value == "off" => {
+            mpv.set(if what == "bold" { "sub-bold" } else { "sub-italic" }, if value == "on" { "yes" } else { "no" });
+            keep(if what == "bold" { "sub_bold" } else { "sub_italic" }, &value);
+        }
+        // How thick the dark line around the letters is.
+        ("outline", Some(size)) => {
+            let size = format!("{:.2}", size.clamp(0.0, 6.0));
+            mpv.set("sub-outline-size", &size);
+            keep("sub_outline", &size);
+        }
+        // A dark box behind the text, for pictures on which the letters are hard to read.
+        ("box", _) if value == "on" || value == "off" => {
+            mpv.set("sub-border-style", if value == "on" { "background-box" } else { "outline-and-shadow" });
+            keep("sub_box", &value);
         }
         ("letters", _) if LETTERS.contains(&value.as_str()) => {
             mpv.set("sub-codepage", &value);
@@ -836,7 +863,7 @@ fn stage(x: i32, y: i32, width: i32, height: i32, shared: State<Shared>) {
 
 /// What the page may keep in the settings file, and what else it is told of it.
 const CHOICES: [&str; 3] = ["language", "theme", "list"];
-const TOLD: [&str; 4] = ["sub_color", "sub_letters", "even", "top"];
+const TOLD: [&str; 9] = ["sub_color", "sub_letters", "sub_font", "sub_bold", "sub_italic", "sub_outline", "sub_box", "even", "top"];
 
 #[tauri::command]
 fn settings(app: AppHandle, shared: State<Shared>) -> HashMap<&'static str, String> {
@@ -1101,12 +1128,12 @@ fn main() {
     }
     #[cfg(debug_assertions)]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, font_names, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting, probe
     ]);
     #[cfg(not(debug_assertions))]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, font_names, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting
     ]);
     app
@@ -1129,6 +1156,11 @@ fn main() {
                 ("sub-pos", settings.get("sub_place").filter(|p| p.parse::<f64>().is_ok_and(|p| (0.0..=100.0).contains(&p)))),
                 ("sub-color", settings.get("sub_color").filter(|c| is_color(c))),
                 ("sub-codepage", settings.get("sub_letters").filter(|l| LETTERS.contains(&l.as_str()))),
+                ("sub-font", settings.get("sub_font").filter(|f| !f.is_empty() && f.len() < 100)),
+                ("sub-bold", settings.get("sub_bold").filter(|b| b == "on").map(|_| "yes".to_owned())),
+                ("sub-italic", settings.get("sub_italic").filter(|i| i == "on").map(|_| "yes".to_owned())),
+                ("sub-outline-size", settings.get("sub_outline").filter(|o| o.parse::<f64>().is_ok_and(|o| (0.0..=6.0).contains(&o)))),
+                ("sub-border-style", settings.get("sub_box").filter(|b| b == "on").map(|_| "background-box".to_owned())),
             ];
             let subtitles = subtitles.into_iter().filter_map(|(name, value)| Some((name, value?)));
             let even = settings.get("even").filter(|e| e == "on").map(|_| ("af", EVEN.to_owned()));

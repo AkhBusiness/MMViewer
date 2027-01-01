@@ -35,6 +35,9 @@ const TABS = { list: 'Playlist', past: 'History', subs: 'Subtitles', sound: 'Sou
 let tracks = []
 let subColor = '#FFFFFF'
 let subLetters = 'auto'
+// The look of the subtitle text, and the fonts of this PC.
+const subText = { font: 'Segoe UI', bold: false, italic: false, outline: 1.65, box: false }
+let fonts = []
 // Where the sound can go, and whether loud and quiet parts are evened out.
 let devices = { all: [], chosen: 'auto' }
 let even = false
@@ -431,6 +434,40 @@ function showSubs() {
   }))
   $('subLetters').replaceChildren(...LETTERS.map(([text, value]) => new Option(t(text), value)))
   $('subLetters').value = subLetters
+  // Every font's name is written in that font.
+  if ($('subFont').options.length !== fonts.length) {
+    $('subFont').replaceChildren(...fonts.map((font) => {
+      const option = new Option(font, font)
+      option.style.fontFamily = `"${font}"`
+      return option
+    }))
+  }
+  $('subFont').value = subText.font
+  for (const [id, kind, text] of [['subBold', 'bold', 'Bold'], ['subItalic', 'italic', 'Italic']]) {
+    tip($(id), text)
+    $(id).setAttribute('aria-pressed', String(subText[kind]))
+  }
+  if (document.activeElement !== $('subOutline')) $('subOutline').value = subText.outline
+  $('subBox').checked = subText.box
+}
+
+// One thing about the look of the text. It is shown at once and kept for the next time.
+function setText(kind, value) {
+  subText[kind] = value
+  api.subtitle(kind, typeof value === 'boolean' ? (value ? 'on' : 'off') : value)
+  showSubs()
+}
+$('subFont').onchange = () => {
+  setText('font', $('subFont').value)
+  $('subFont').blur()
+}
+$('subBold').onclick = () => setText('bold', !subText.bold)
+$('subItalic').onclick = () => setText('italic', !subText.italic)
+$('subOutline').oninput = () => setText('outline', Number($('subOutline').value))
+$('subOutline').onchange = () => $('subOutline').blur()
+$('subBox').onchange = () => {
+  setText('box', $('subBox').checked)
+  $('subBox').blur()
 }
 
 function pickSub(id) {
@@ -1056,6 +1093,15 @@ async function begin() {
   if (/^#[0-9a-f]{6}$/i.test(kept.sub_color ?? '')) subColor = kept.sub_color.toUpperCase()
   if (LETTERS.some(([, value]) => value === kept.sub_letters)) subLetters = kept.sub_letters
   even = kept.even === 'on'
+  if (kept.sub_font) subText.font = kept.sub_font
+  subText.bold = kept.sub_bold === 'on'
+  subText.italic = kept.sub_italic === 'on'
+  subText.box = kept.sub_box === 'on'
+  if (Number(kept.sub_outline) >= 0) subText.outline = Number(kept.sub_outline)
+  api.fontNames().then((names) => {
+    fonts = names ?? []
+    showSubs()
+  })
   above = kept.top === 'on'
   if (kept.list && kept.list !== 'closed') {
     tab = kept.list in TABS ? kept.list : 'list'
