@@ -75,14 +75,24 @@ dialog h2 { margin-bottom: 16px; }
 #menu hr { margin: 6px 0; border: 0; border-top: 1px solid var(--line); }
 
 #jumpHint { margin-top: 6px; font-size: 13px; min-height: 20px; }
-#keys { width: min(1180px, 98vw); max-height: 96vh; padding: 18px 24px; }
-#keys h2 { margin-bottom: 8px; }
-#keyList { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 24px; margin-bottom: 8px; }
+/* The list scrolls when the window is low. The title and the buttons always stay in view. */
+#keys { width: min(1180px, 98vw); max-height: 97vh; padding: 14px 22px; }
+#keys[open] { display: flex; flex-direction: column; }
+#keys h2 { margin-bottom: 2px; }
+#keyList { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 24px; margin-bottom: 8px; }
 #keyList table { flex: 1 1 270px; border-collapse: collapse; font-size: 13px; }
-#keyList td { padding: 3px 0; vertical-align: middle; }
+#keyList td { padding: 2px 0; vertical-align: middle; }
+#keyHint { min-height: 18px; margin-bottom: 6px; unicode-bidi: plaintext; }
+/* A key in the list is a button: a click on it changes the key. */
+.key { display: inline-flex; gap: 3px; align-items: center; height: auto; min-height: 22px; padding: 0 2px; border: 1px solid transparent; border-radius: 6px; background: none; font-size: 13px; color: var(--muted); }
+.key:hover { border-color: var(--accent); }
+.key.waiting { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); padding: 1px 10px; }
+#news { font-size: 13px; }
+#news button, #newsInSettings button { height: 30px; padding: 0 10px; font-size: 13px; }
+#newsInSettings { font-size: 13px; }
 #keyList td:first-child { width: 46%; padding-inline-end: 12px; }
 #keyList .combo { display: inline-block; direction: ltr; }
-kbd { display: inline-block; min-width: 24px; padding: 0 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); font: inherit; font-size: 13px; text-align: center; }
+kbd { display: inline-block; min-width: 22px; padding: 0 6px; line-height: 1.45; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); font: inherit; font-size: 13px; text-align: center; }
 
 .icon[aria-pressed="true"] { color: var(--accent); background: var(--bg); }
 .skip svg { fill: currentColor; }
@@ -149,3 +159,6 @@ body.zoomed.moving #stage { cursor: grabbing; }
 .styles { margin-top: 8px; gap: 4px; }
 .letter { font-size: 16px; font-family: Georgia, "Times New Roman", serif; border-color: var(--line); }
 .letter[aria-pressed="true"] { border-color: var(--accent); }
+/* Buttons stay at the left in both languages. */
+.left { direction: ltr; }
+#news, #newsInSettings { unicode-bidi: plaintext; }

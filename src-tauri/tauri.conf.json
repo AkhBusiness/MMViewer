@@ -6,7 +6,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [{ "create": false, "title": "MMViewer", "width": 960, "height": 620, "minWidth": 480, "minHeight": 320 }],
-    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost" }
+    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost https://api.github.com" }
   },
   "bundle": {
     "active": true,

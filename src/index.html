@@ -126,6 +126,7 @@
     <button id="startBtn" class="primary" data-t>Open a file</button>
     <button id="continueBtn" dir="auto" hidden></button>
     <p id="hint" data-t>or drop a file here</p>
+    <p id="news" hidden><span></span> <button class="getBtn" data-t>Get it</button> <button id="laterBtn" data-t>Later</button></p>
     <p id="message" role="status" hidden></p>
   </div>
   <div id="song" class="middle" hidden>
@@ -165,6 +166,15 @@
     <label for="theme" data-t>Theme</label>
     <div class="row"><select id="theme"></select></div>
   </div>
+  <div class="field">
+    <label data-t>Files that open with MMViewer</label>
+    <div class="row left"><button id="typesBtn" data-t>Choose in Windows</button></div>
+    <p class="hint" data-t>Only you can choose this, in Windows. On the page that opens, pick the kinds of files for MMViewer.</p>
+  </div>
+  <div class="field">
+    <div class="row left"><button id="keysBtn" data-t>Shortcuts</button></div>
+  </div>
+  <p id="newsInSettings" class="field" hidden><span></span> <button class="getBtn" data-t>Get it</button></p>
   <div class="row buttons">
     <button id="closeBtn" class="primary" data-t>Close</button>
     <span class="muted"><span data-t>Version</span> <span id="version"></span></span>
@@ -193,9 +203,11 @@
 
 <dialog id="keys">
   <h2 data-t>Shortcuts</h2>
+  <p id="keyHint" class="hint" role="status"></p>
   <div id="keyList"></div>
   <div class="row buttons">
     <button id="keysClose" class="primary" data-t>Close</button>
+    <button id="keysReset" data-t>Put all keys back</button>
   </div>
 </dialog>
 

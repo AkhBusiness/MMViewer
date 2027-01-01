@@ -955,8 +955,25 @@ fn stage(x: i32, y: i32, width: i32, height: i32, shared: State<Shared>) {
     }
 }
 
+/// Opens Windows' own page where the user chooses which kinds of files open with MMViewer. Windows
+/// lets no program choose that for the user. The setup has told Windows which files MMViewer plays.
+#[tauri::command(async)]
+fn default_apps(shared: State<Shared>) {
+    if !shared.test {
+        let _ = std::process::Command::new("explorer").arg("ms-settings:defaultapps?registeredAppUser=MMViewer").spawn();
+    }
+}
+
+/// Opens the page with the newest MMViewer in the user's browser.
+#[tauri::command(async)]
+fn open_release(shared: State<Shared>) {
+    if !shared.test {
+        let _ = std::process::Command::new("explorer").arg("https://github.com/AkhBusiness/MMViewer/releases/latest").spawn();
+    }
+}
+
 /// What the page may keep in the settings file, and what else it is told of it.
-const CHOICES: [&str; 3] = ["language", "theme", "list"];
+const CHOICES: [&str; 4] = ["language", "theme", "list", "keys"];
 const TOLD: [&str; 9] = ["sub_color", "sub_letters", "sub_font", "sub_bold", "sub_italic", "sub_outline", "sub_box", "even", "top"];
 
 #[tauri::command]
@@ -1223,12 +1240,12 @@ fn main() {
     }
     #[cfg(debug_assertions)]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, font_names, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window, repeat_part, chapter, preview, details,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, font_names, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window, repeat_part, chapter, preview, details, default_apps, open_release,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting, probe
     ]);
     #[cfg(not(debug_assertions))]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, font_names, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window, repeat_part, chapter, preview, details,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, font_names, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window, repeat_part, chapter, preview, details, default_apps, open_release,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting
     ]);
     app

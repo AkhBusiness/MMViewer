@@ -19,6 +19,8 @@ MMViewer is new. What it can do so far:
 - Picture: save or copy a picture of the video, change its shape, zoom and move it, turn it, and set brightness, contrast and color strength. HDR videos are fitted to your screen
 - Window: a small window that stays on top, always on top, a window as big as the video, media keys and buttons on the taskbar. The screen stays on while a video plays
 - Extras: a small picture of the place your mouse points at on the seek bar, chapters, repeating a part of the file, and a window with the details of the file
+- Every keyboard shortcut can be changed (**F1**, then click a key)
+- Tells you when a newer version is out
 - Light and dark theme
 - Remembers its window, volume and language
 

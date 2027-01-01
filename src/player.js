@@ -516,11 +516,11 @@ $('subLetters').onchange = () => {
 function subsMenu(x, y) {
   const all = subs()
   openMenu([
-    [t('Off'), 'V', () => pickSub('no'), all.some((track) => track.chosen) ? '' : 'chosen'],
+    [t('Off'), hint('subsOnOff'), () => pickSub('no'), all.some((track) => track.chosen) ? '' : 'chosen'],
     ...all.map((track, i) => [trackName(track, i), '', () => pickSub(track.id), track.chosen ? 'chosen' : '']),
     null,
     [t('Open a subtitle file'), '', openSubtitle, playing() ? '' : 'off'],
-    [t('More'), 'S', () => (side.hidden || tab !== 'subs') && openTab('subs'), full ? 'off' : '']
+    [t('More'), hint('subs'), () => (side.hidden || tab !== 'subs') && openTab('subs'), full ? 'off' : '']
   ], x, y)
 }
 
@@ -579,7 +579,7 @@ function soundMenu(x, y) {
   openMenu([
     ...sounds().map((track, i) => [trackName(track, i), '', () => pickSound(track.id), track.chosen ? 'chosen' : '']),
     null,
-    [t('More'), 'A', () => (side.hidden || tab !== 'sound') && openTab('sound'), full ? 'off' : '']
+    [t('More'), hint('sound'), () => (side.hidden || tab !== 'sound') && openTab('sound'), full ? 'off' : '']
   ], x, y)
 }
 
@@ -713,12 +713,12 @@ function playMenu(x, y) {
   const off = playing() ? '' : 'off'
   openMenu([
     [`${t('Speed')}: ${times(now.speed)}`, language === 'ar' ? '‹' : '›', () => speedMenu(x, y)],
-    [t('Jump to a time'), 'Ctrl+G', askTime, off],
+    [t('Jump to a time'), hint('jump'), askTime, off],
     [t('Chapters'), language === 'ar' ? '‹' : '›', () => chapterMenu(x, y), chapters.length ? '' : 'off'],
     null,
-    [t('Start of the part here'), '[', partStart, off],
-    [t('End of the part here'), ']', partEnd, off],
-    [t('Stop repeating the part'), '\\', partOff, now['ab-loop-a'] === null ? 'off' : '']
+    [t('Start of the part here'), hint('partStart'), partStart, off],
+    [t('End of the part here'), hint('partEnd'), partEnd, off],
+    [t('Stop repeating the part'), hint('partOff'), partOff, now['ab-loop-a'] === null ? 'off' : '']
   ], x, y)
 }
 
@@ -845,21 +845,21 @@ addEventListener('mouseup', () => {
 
 function windowMenu(x, y) {
   openMenu([
-    [t(full ? 'Leave full screen' : 'Full screen'), 'F', () => setFull(!full), small ? 'off' : ''],
-    [t(small ? 'Leave the small window' : 'Small window on top'), 'W', () => setSmall(!small)],
-    [t('Always on top'), 'T', () => setTop(!above), above ? 'chosen' : ''],
-    [t('Window as big as the video'), '1', fitWindow, full || small || !playing() ? 'off' : '']
+    [t(full ? 'Leave full screen' : 'Full screen'), hint('full'), () => setFull(!full), small ? 'off' : ''],
+    [t(small ? 'Leave the small window' : 'Small window on top'), hint('small'), () => setSmall(!small)],
+    [t('Always on top'), hint('top'), () => setTop(!above), above ? 'chosen' : ''],
+    [t('Window as big as the video'), hint('fit'), fitWindow, full || small || !playing() ? 'off' : '']
   ], x, y)
 }
 
 function pictureMenu(x, y) {
   const off = playing() ? '' : 'off'
   openMenu([
-    [t('Save a picture'), 'Ctrl+S', savePicture, off],
-    [t('Copy a picture'), 'Ctrl+C', copyPicture, off],
-    [t('Turn'), 'R', turn, off],
+    [t('Save a picture'), hint('savePicture'), savePicture, off],
+    [t('Copy a picture'), hint('copyPicture'), copyPicture, off],
+    [t('Turn'), hint('turn'), turn, off],
     null,
-    [t('More'), 'I', () => (side.hidden || tab !== 'picture') && openTab('picture'), full ? 'off' : '']
+    [t('More'), hint('picture'), () => (side.hidden || tab !== 'picture') && openTab('picture'), full ? 'off' : '']
   ], x, y)
 }
 
@@ -919,7 +919,7 @@ $('keepBtn').onclick = () => $('sure').close()
 function pastMenu(index, x, y) {
   openMenu([
     [t('Play'), '', () => api.playPast(index), missing.has(index) ? 'off' : ''],
-    [t('Remove from history'), 'Delete', () => api.removePast(index)]
+    [t('Remove from history'), hint('remove'), () => api.removePast(index)]
   ], x, y)
 }
 
@@ -930,7 +930,7 @@ function move(index, by) {
 function rowMenu(index, x, y) {
   openMenu([
     [t('Play'), '', () => api.playItem(index)],
-    [t('Remove'), 'Delete', () => api.removeItem(index)],
+    [t('Remove'), hint('remove'), () => api.removeItem(index)],
     [t('Move up'), '', () => move(index, -1), index === 0 ? 'off' : ''],
     [t('Move down'), '', () => move(index, 1), index === list.names.length - 1 ? 'off' : '']
   ], x, y)
@@ -972,25 +972,25 @@ function mainMenu(x, y) {
   const off = playing() ? '' : 'off'
   const stopped = !playing() || now.pause || now['eof-reached']
   openMenu([
-    [t('Open a file'), 'Ctrl+O', openFile],
+    [t('Open a file'), hint('open'), openFile],
     [t('Open a folder'), '', () => api.openFolder(false)],
     null,
-    [t(stopped ? 'Play' : 'Pause'), t('Space'), togglePlay, off],
-    [t('Next'), 'PageDown', () => api.next(), off],
-    [t('Previous'), 'PageUp', () => api.previous(), off],
+    [t(stopped ? 'Play' : 'Pause'), hint('play'), togglePlay, off],
+    [t('Next'), hint('next'), () => api.next(), off],
+    [t('Previous'), hint('previous'), () => api.previous(), off],
     null,
     [t('Playing'), language === 'ar' ? '‹' : '›', () => playMenu(x, y)],
     [t('Subtitles'), language === 'ar' ? '‹' : '›', () => subsMenu(x, y)],
     [t('Sound'), language === 'ar' ? '‹' : '›', () => soundMenu(x, y)],
     [t('Picture'), language === 'ar' ? '‹' : '›', () => pictureMenu(x, y)],
     null,
-    [t(now.mute ? 'Sound on' : 'Sound off'), 'M', toggleMute],
+    [t(now.mute ? 'Sound on' : 'Sound off'), hint('mute'), toggleMute],
     [t('Window'), language === 'ar' ? '‹' : '›', () => windowMenu(x, y)],
-    [t('Playlist'), 'L', () => openTab('list'), full || small ? 'off' : ''],
-    [t('History'), 'H', () => openTab('past'), full || small ? 'off' : ''],
-    [t('File details'), 'D', showDetails, off],
+    [t('Playlist'), hint('list'), () => openTab('list'), full || small ? 'off' : ''],
+    [t('History'), hint('past'), () => openTab('past'), full || small ? 'off' : ''],
+    [t('File details'), hint('details'), showDetails, off],
     null,
-    [t('Shortcuts'), 'F1', showKeys],
+    [t('Shortcuts'), hint('keys'), showKeys],
     [t('Settings'), '', () => $('settings').showModal()]
   ], x, y)
 }
@@ -1043,59 +1043,130 @@ $('jumpCancel').onclick = () => $('jumpTo').close()
 
 // ---- Keyboard and mouse ----
 
-// Keys are known by their place on the keyboard, so they work while the keyboard is set to Arabic.
-const KEYS = {
-  Space: [togglePlay],
-  ArrowLeft: [() => hop(-5), () => hop(-30)],
-  ArrowRight: [() => hop(5), () => hop(30)],
-  ArrowUp: [() => setVolume(now.volume + 5)],
-  ArrowDown: [() => setVolume(now.volume - 5)],
-  KeyM: [toggleMute],
-  KeyF: [() => setFull(!full)],
-  Equal: [() => shift(1)],
-  NumpadAdd: [() => shift(1)],
-  Minus: [() => shift(-1)],
-  NumpadSubtract: [() => shift(-1)],
-  Backspace: [() => setSpeed(1)],
-  Period: [() => playing() && api.step(true)],
-  Comma: [() => playing() && api.step(false)],
-  F1: [showKeys],
-  PageDown: [() => playing() && api.next(), () => toChapter(1)],
-  KeyN: [() => playing() && api.next()],
-  PageUp: [() => playing() && api.previous(), () => toChapter(-1)],
-  KeyP: [() => playing() && api.previous()],
-  KeyL: [() => openTab('list')],
-  KeyH: [() => openTab('past')],
-  KeyS: [() => openTab('subs'), savePicture],
-  KeyC: [null, copyPicture],
-  KeyR: [turn],
-  KeyI: [() => openTab('picture')],
-  KeyT: [() => setTop(!above)],
-  KeyD: [showDetails],
-  BracketLeft: [partStart],
-  BracketRight: [partEnd],
-  Backslash: [partOff],
-  KeyW: [() => setSmall(!small)],
-  Digit1: [fitWindow],
-  Numpad1: [fitWindow],
-  KeyA: [() => openTab('sound')],
-  KeyJ: [() => shiftSound(-0.1)],
-  KeyK: [() => shiftSound(0.1)],
-  KeyV: [toggleSubs],
-  KeyZ: [() => shiftSubs(-0.1)],
-  KeyX: [() => shiftSubs(0.1)],
-  Delete: [() => {
-    if (side.hidden) return
-    if (tab === 'list' && picked !== null) api.removeItem(picked)
-    if (tab === 'past' && pickedPast !== null) api.removePast(pickedPast)
-  }],
-  KeyG: [null, askTime],
-  KeyO: [null, openFile]
+function removePicked() {
+  if (side.hidden) return
+  if (tab === 'list' && picked !== null) api.removeItem(picked)
+  if (tab === 'past' && pickedPast !== null) api.removePast(pickedPast)
 }
-// Holding these down does nothing more.
-const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'KeyH', 'KeyS', 'KeyA', 'KeyV', 'KeyC', 'KeyR', 'KeyI', 'KeyT', 'KeyW', 'KeyD', 'BracketLeft', 'BracketRight', 'Backslash', 'Digit1', 'Numpad1', 'Delete']
+
+// Everything a key can do: its name for the settings, what the list calls it, the keys it has until
+// the user changes them, what it does, and whether holding the key down does it only once.
+// Keys are known by their place on the keyboard, so they work while the keyboard is set to Arabic.
+const ACTIONS = [
+  ['play', 'Play or pause', ['Space'], togglePlay, true],
+  ['back', 'Back 5 seconds', ['ArrowLeft'], () => hop(-5)],
+  ['forward', 'Forward 5 seconds', ['ArrowRight'], () => hop(5)],
+  ['farBack', 'Back 30 seconds', ['Ctrl+ArrowLeft'], () => hop(-30)],
+  ['farForward', 'Forward 30 seconds', ['Ctrl+ArrowRight'], () => hop(30)],
+  ['louder', 'Louder', ['ArrowUp'], () => setVolume(now.volume + 5)],
+  ['quieter', 'Quieter', ['ArrowDown'], () => setVolume(now.volume - 5)],
+  ['mute', 'Sound on or off', ['KeyM'], toggleMute, true],
+  ['faster', 'Faster', ['Equal', 'NumpadAdd'], () => shift(1)],
+  ['slower', 'Slower', ['Minus', 'NumpadSubtract'], () => shift(-1)],
+  ['normalSpeed', 'Normal speed', ['Backspace'], () => setSpeed(1), true],
+  ['stepForward', 'One picture forward', ['Period'], () => playing() && api.step(true)],
+  ['stepBack', 'One picture back', ['Comma'], () => playing() && api.step(false)],
+  ['jump', 'Jump to a time', ['Ctrl+KeyG'], askTime, true],
+  ['next', 'Next file', ['PageDown', 'KeyN'], () => playing() && api.next(), true],
+  ['previous', 'Previous file', ['PageUp', 'KeyP'], () => playing() && api.previous(), true],
+  ['nextChapter', 'Next chapter', ['Ctrl+PageDown'], () => toChapter(1), true],
+  ['previousChapter', 'Previous chapter', ['Ctrl+PageUp'], () => toChapter(-1), true],
+  ['partStart', 'Repeat a part: start here', ['BracketLeft'], partStart, true],
+  ['partEnd', 'Repeat a part: end here', ['BracketRight'], partEnd, true],
+  ['partOff', 'Stop repeating the part', ['Backslash'], partOff, true],
+  ['full', 'Full screen', ['KeyF'], () => setFull(!full), true],
+  ['small', 'Small window on top', ['KeyW'], () => setSmall(!small), true],
+  ['top', 'Always on top', ['KeyT'], () => setTop(!above), true],
+  ['fit', 'Window as big as the video', ['Digit1', 'Numpad1'], fitWindow, true],
+  ['open', 'Open a file', ['Ctrl+KeyO'], openFile, true],
+  ['list', 'Playlist', ['KeyL'], () => openTab('list'), true],
+  ['past', 'History', ['KeyH'], () => openTab('past'), true],
+  ['subs', 'Subtitles', ['KeyS'], () => openTab('subs'), true],
+  ['sound', 'Sound', ['KeyA'], () => openTab('sound'), true],
+  ['picture', 'Picture', ['KeyI'], () => openTab('picture'), true],
+  ['details', 'File details', ['KeyD'], showDetails, true],
+  ['subsOnOff', 'Subtitles on or off', ['KeyV'], toggleSubs, true],
+  ['subsEarlier', 'Subtitles earlier', ['KeyZ'], () => shiftSubs(-0.1)],
+  ['subsLater', 'Subtitles later', ['KeyX'], () => shiftSubs(0.1)],
+  ['soundEarlier', 'Sound earlier', ['KeyJ'], () => shiftSound(-0.1)],
+  ['soundLater', 'Sound later', ['KeyK'], () => shiftSound(0.1)],
+  ['savePicture', 'Save a picture of the video', ['Ctrl+KeyS'], savePicture, true],
+  ['copyPicture', 'Copy a picture of the video', ['Ctrl+KeyC'], copyPicture, true],
+  ['turn', 'Turn the picture', ['KeyR'], turn, true],
+  ['remove', 'Remove from the playlist', ['Delete'], removePicked, true],
+  ['keys', 'Shortcuts', ['F1'], showKeys, true]
+].map(([id, text, keys, run, once]) => ({ id, text, keys, run, once }))
+
+// What the mouse does. This cannot be changed.
+const FIXED = [
+  [['Mouse wheel'], 'Volume'],
+  [['Ctrl', 'Mouse wheel'], 'Zoom'],
+  [['Double-click'], 'Full screen'],
+  [['Right-click'], 'Menu'],
+  [['Esc'], 'Leave full screen, close a menu']
+]
+
+// The keys every action has now, and the action of every key.
+const keysOf = Object.fromEntries(ACTIONS.map((action) => [action.id, [...action.keys]]))
+let byKey = new Map()
+function sortKeys() {
+  byKey = new Map(ACTIONS.flatMap((action) => keysOf[action.id].map((key) => [key, action])))
+}
+sortKeys()
+
+const SIGNS = { ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Equal: '+', Minus: '−', Period: '.', Comma: ',', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Slash: '/', Backquote: '`', NumpadAdd: 'Num +', NumpadSubtract: 'Num −', NumpadMultiply: 'Num *', NumpadDivide: 'Num /', NumpadDecimal: 'Num .', NumpadEnter: 'Num Enter' }
+// A key as it is written on the keyboard: "Ctrl+KeyG" becomes Ctrl and G.
+function keyParts(key) {
+  const parts = key.split('+')
+  const place = parts.pop()
+  const sign = place === 'Space' ? t('Space') : (SIGNS[place] ?? place.replace(/^Key|^Digit/, '').replace(/^Numpad/, 'Num '))
+  return [...parts, sign]
+}
+// For the menus: the first key of an action.
+const hint = (id) => (keysOf[id][0] ? keyParts(keysOf[id][0]).join('+') : '')
+const pressed = (e) => `${e.ctrlKey ? 'Ctrl+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.code}`
+
+// The keys the user changed are kept, the others follow MMViewer.
+function keepKeys() {
+  const changed = ACTIONS.filter((action) => keysOf[action.id].join() !== action.keys.join()).map((action) => [action.id, keysOf[action.id]])
+  api.setSetting('keys', changed.length ? JSON.stringify(Object.fromEntries(changed)) : '')
+}
+function readKeys(kept) {
+  try {
+    for (const [id, keys] of Object.entries(JSON.parse(kept || '{}'))) {
+      if (id in keysOf && Array.isArray(keys)) keysOf[id] = keys.filter((key) => typeof key === 'string' && key.length < 40).slice(0, 2)
+    }
+  } catch { /* a broken entry leaves the keys as MMViewer has them */ }
+  sortKeys()
+}
+
+// The key that is being changed in the list: { id, place }. While it is set, the next key is not used but kept.
+let changing = null
+let keyNews = ''
+function takeKey(e) {
+  e.preventDefault()
+  e.stopPropagation()
+  if (['ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'].includes(e.code) || e.altKey || e.metaKey) return
+  const key = pressed(e)
+  keyNews = ''
+  if (e.code !== 'Escape' && e.code !== 'Tab') {
+    // A key does one thing. Whoever had it before loses it.
+    const before = byKey.get(key)
+    if (before && before.id !== changing.id) {
+      keysOf[before.id] = keysOf[before.id].filter((one) => one !== key)
+      keyNews = t('That key was taken from: {name}', { name: t(before.text) })
+    }
+    keysOf[changing.id][changing.place] = key
+    keysOf[changing.id] = [...new Set(keysOf[changing.id])]
+    sortKeys()
+    keepKeys()
+  }
+  changing = null
+  showKeys()
+}
 
 addEventListener('keydown', (e) => {
+  if (changing) return takeKey(e)
   if (document.querySelector('dialog[open]') || e.altKey || e.metaKey) return
   // While the user types in the search box, the keys are letters.
   if (document.activeElement?.id === 'search') return e.code === 'Escape' && document.activeElement.blur()
@@ -1107,12 +1178,13 @@ addEventListener('keydown', (e) => {
   const at = document.activeElement
   if (at?.tagName === 'BUTTON' && (e.code === 'Space' || e.code === 'Enter')) return
   if (at?.tagName === 'INPUT' && e.code.startsWith('Arrow')) return
-  const action = KEYS[e.code]?.[e.ctrlKey ? 1 : 0]
+  // With Shift held, a key without Shift in its name still counts: + is Shift and = on most keyboards.
+  const action = byKey.get(pressed(e)) ?? (e.shiftKey ? byKey.get(`${e.ctrlKey ? 'Ctrl+' : ''}${e.code}`) : undefined)
   if (!action) return
   e.preventDefault()
   closeMenu()
-  if (!(e.repeat && ONCE.includes(e.code))) action()
-})
+  if (!(e.repeat && action.once)) action.run()
+}, true)
 
 stage.addEventListener('dblclick', (e) => {
   if (e.target.closest('button')) return
@@ -1134,67 +1206,83 @@ addEventListener('wheel', (e) => {
 
 // ---- List of shortcuts ----
 
-// Words starting with ~ are plain text between the keys.
-const SHORTCUTS = [
-  [['Space'], 'Play or pause'],
-  [['←', '→'], 'Back or forward 5 seconds'],
-  [['Ctrl', '←', '→'], 'Back or forward 30 seconds'],
-  [['↑', '↓', '~or', 'Mouse wheel'], 'Volume'],
-  [['M'], 'Sound on or off'],
-  [['+', '−'], 'Faster or slower'],
-  [['Backspace'], 'Normal speed'],
-  [['.', ','], 'One picture forward or back'],
-  [['Ctrl', 'G'], 'Jump to a time'],
-  [['PageDown', '~or', 'N'], 'Next file'],
-  [['PageUp', '~or', 'P'], 'Previous file'],
-  [['L'], 'Playlist'],
-  [['H'], 'History'],
-  [['V'], 'Subtitles on or off'],
-  [['Z', 'X'], 'Subtitles earlier or later'],
-  [['S'], 'Subtitles'],
-  [['J', 'K'], 'Sound earlier or later'],
-  [['A'], 'Sound'],
-  [['Ctrl', 'S'], 'Save a picture of the video'],
-  [['Ctrl', 'C'], 'Copy a picture of the video'],
-  [['R'], 'Turn the picture'],
-  [['Ctrl', 'Mouse wheel'], 'Zoom'],
-  [['I'], 'Picture'],
-  [['T'], 'Always on top'],
-  [['W'], 'Small window on top'],
-  [['1'], 'Window as big as the video'],
-  [['[', ']'], 'Repeat a part: its start and its end'],
-  [['\\'], 'Stop repeating the part'],
-  [['Ctrl', 'PageDown', 'PageUp'], 'Next or previous chapter'],
-  [['D'], 'File details'],
-  [['Delete'], 'Remove from the playlist'],
-  [['F', '~or', 'Double-click'], 'Full screen'],
-  [['Esc'], 'Leave full screen, close a menu'],
-  [['Ctrl', 'O'], 'Open a file'],
-  [['Right-click'], 'Menu'],
-  [['F1'], 'This list']
-]
+const cap = (text) => Object.assign(document.createElement('kbd'), { textContent: text })
 
-// In three parts side by side, so that the whole list is seen at once.
+// In three parts side by side, so that the whole list is seen at once. A click on a key changes it.
 function showKeys() {
-  const lines = SHORTCUTS.map(([keys, what]) => {
+  const line = (keys, text) => {
     const row = document.createElement('tr')
     const combo = Object.assign(document.createElement('span'), { className: 'combo' })
-    for (const key of keys) {
-      combo.append(key.startsWith('~') ? ` ${t(key.slice(1))} ` : Object.assign(document.createElement('kbd'), { textContent: t(key) }), ' ')
-    }
-    row.append(document.createElement('td'), Object.assign(document.createElement('td'), { textContent: t(what) }))
+    combo.append(...keys)
+    row.append(document.createElement('td'), Object.assign(document.createElement('td'), { textContent: t(text) }))
     row.firstChild.append(combo)
     return row
+  }
+  const lines = ACTIONS.map((action) => {
+    const keys = keysOf[action.id].length ? keysOf[action.id] : ['']
+    return line(keys.flatMap((key, place) => {
+      const waiting = changing?.id === action.id && changing.place === place
+      const button = Object.assign(document.createElement('button'), { className: 'key', title: t('Click a key to change it.') })
+      button.classList.toggle('waiting', waiting)
+      button.append(...(waiting ? ['…'] : key ? keyParts(key).map(cap) : [t('no key')]))
+      button.onclick = () => {
+        changing = waiting ? null : { id: action.id, place }
+        keyNews = ''
+        showKeys()
+      }
+      return place ? [` ${t('or')} `, button] : [button]
+    }), action.text)
   })
+  lines.push(...FIXED.map(([keys, text]) => line(keys.map((key) => cap(t(key))), text)))
   const third = Math.ceil(lines.length / 3)
   $('keyList').replaceChildren(...[lines.slice(0, third), lines.slice(third, third * 2), lines.slice(third * 2)].map((part) => {
     const table = document.createElement('table')
     table.append(...part)
     return table
   }))
+  $('keyHint').textContent = changing ? t('Press the new key. Esc cancels.') : keyNews || t('Click a key to change it.')
   if (!$('keys').open) $('keys').showModal()
 }
 $('keysClose').onclick = () => $('keys').close()
+$('keys').addEventListener('close', () => { changing = null })
+$('keysReset').onclick = () => {
+  for (const action of ACTIONS) keysOf[action.id] = [...action.keys]
+  changing = null
+  keyNews = ''
+  sortKeys()
+  keepKeys()
+  showKeys()
+}
+
+// ---- New versions ----
+
+// The newest version, when it is newer than this one. Nothing when it is not, or when it is not known.
+let newer = null
+function showNews() {
+  for (const id of ['news', 'newsInSettings']) {
+    $(id).hidden = !newer
+    $(id).querySelector('span').textContent = newer ? t('MMViewer {version} is available.', { version: newer }) : ''
+  }
+}
+function isNewer(a, b) {
+  const [x, y] = [a, b].map((v) => v.split('.').map(Number))
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]
+  return false
+}
+// Says nothing when it does not work: being offline is no reason to bother anyone.
+async function checkVersion(current) {
+  try {
+    const r = await fetch('https://api.github.com/repos/AkhBusiness/MMViewer/releases/latest', { cache: 'no-store' })
+    const latest = r.ok && /^v?(\d+\.\d+\.\d+)$/.exec((await r.json()).tag_name)?.[1]
+    if (latest && isNewer(latest, current)) newer = latest
+  } catch { return }
+  showNews()
+}
+for (const button of document.querySelectorAll('.getBtn')) button.onclick = () => api.openRelease()
+$('laterBtn').onclick = () => {
+  newer = null
+  showNews()
+}
 
 // ---- Settings ----
 
@@ -1215,10 +1303,16 @@ function setLanguage(code) {
   showSound()
   showPicture()
   showTab()
+  showNews()
   show()
 }
 
 $('settingsBtn').onclick = () => $('settings').showModal()
+$('typesBtn').onclick = () => api.defaultApps()
+$('keysBtn').onclick = () => {
+  $('settings').close()
+  showKeys()
+}
 $('closeBtn').onclick = () => $('settings').close()
 $('language').onchange = () => {
   setLanguage($('language').value)
@@ -1248,6 +1342,8 @@ async function begin() {
   if (/^#[0-9a-f]{6}$/i.test(kept.sub_color ?? '')) subColor = kept.sub_color.toUpperCase()
   if (LETTERS.some(([, value]) => value === kept.sub_letters)) subLetters = kept.sub_letters
   even = kept.even === 'on'
+  readKeys(kept.keys)
+  if (kept.version) checkVersion(kept.version)
   if (kept.sub_font) subText.font = kept.sub_font
   subText.bold = kept.sub_bold === 'on'
   subText.italic = kept.sub_italic === 'on'
