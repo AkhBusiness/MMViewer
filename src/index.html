@@ -8,6 +8,7 @@
 </head>
 <body>
 <div id="stage">
+  <p id="note" role="status" dir="auto" hidden></p>
   <div id="start" class="middle">
     <img src="common/icon.svg" alt="" width="72" height="72">
     <button id="startBtn" class="primary" data-t>Open a file</button>
@@ -27,6 +28,7 @@
     <span id="time">0:00 / 0:00</span>
     <button id="muteBtn" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg></button>
     <input id="volume" type="range" min="0" max="100" step="1" value="100">
+    <button id="speedBtn" class="icon">1×</button>
     <button id="fullBtn" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg></button>
     <button id="settingsBtn" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></svg></button>
   </div>
@@ -45,6 +47,30 @@
   <div class="row buttons">
     <button id="closeBtn" class="primary" data-t>Close</button>
     <span class="muted"><span data-t>Version</span> <span id="version"></span></span>
+  </div>
+</dialog>
+
+<div id="menu" role="menu" hidden></div>
+
+<dialog id="jumpTo">
+  <h2 data-t>Jump to a time</h2>
+  <form method="dialog" id="jumpForm">
+    <div class="field">
+      <div class="row"><input id="jumpTime" type="text" dir="ltr" placeholder="1:23:45" autocomplete="off" spellcheck="false"></div>
+      <p id="jumpHint" class="muted"></p>
+    </div>
+    <div class="row buttons">
+      <button class="primary" data-t>Jump</button>
+      <button type="button" id="jumpCancel" data-t>Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="keys">
+  <h2 data-t>Shortcuts</h2>
+  <table id="keyList"></table>
+  <div class="row buttons">
+    <button id="keysClose" class="primary" data-t>Close</button>
   </div>
 </dialog>
 

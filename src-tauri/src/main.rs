@@ -90,7 +90,7 @@ const AUDIO: &[&str] = &["mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma
 #[tauri::command(async)]
 fn ready(app: AppHandle, shared: State<Shared>) {
     let Some(mpv) = shared.engine.get() else { return tell(&app, "broken", Value::Null) };
-    mpv.watch(&["time-pos", "duration", "volume"], &["pause", "mute", "eof-reached"]);
+    mpv.watch(&["time-pos", "duration", "volume", "speed"], &["pause", "mute", "eof-reached"]);
     if shared.failed.load(Ordering::Acquire) {
         tell(&app, "failed", Value::Null);
     } else if mpv.get("idle-active").as_deref() == Some("no") {
@@ -135,6 +135,30 @@ fn toggle_play(shared: State<Shared>) {
 fn seek(to: f64, exact: bool, shared: State<Shared>) {
     let Some(mpv) = shared.engine.get() else { return };
     mpv.command(&["seek", &format!("{:.3}", to.max(0.0)), if exact { "absolute+exact" } else { "absolute+keyframes" }]);
+}
+
+/// Forward or back by so many seconds, from where the file is now.
+#[tauri::command(async)]
+fn jump(by: f64, shared: State<Shared>) {
+    if let Some(mpv) = shared.engine.get() {
+        mpv.command(&["seek", &format!("{by:.3}"), "relative+exact"]);
+    }
+}
+
+/// One picture forward or back. The file stays paused there.
+#[tauri::command(async)]
+fn step(forward: bool, shared: State<Shared>) {
+    if let Some(mpv) = shared.engine.get() {
+        mpv.command(&[if forward { "frame-step" } else { "frame-back-step" }]);
+    }
+}
+
+/// 1 is the normal speed. The sound keeps its pitch.
+#[tauri::command(async)]
+fn speed(to: f64, shared: State<Shared>) {
+    if let Some(mpv) = shared.engine.get() {
+        mpv.set("speed", &format!("{:.2}", to.clamp(0.25, 4.0)));
+    }
 }
 
 #[tauri::command(async)]
@@ -199,8 +223,10 @@ fn probe(name: String, shared: State<Shared>) -> Option<String> {
 fn listen(app: AppHandle, engine: Arc<Engine>) {
     thread::spawn(move || {
         let Some(mpv) = engine.get() else { return };
-        // The time changes with every picture. The page hears of it ten times a second.
+        // The time changes with every picture. While playing, the page hears of it ten times a second.
+        // While paused it hears of every change, or a step of one picture would not show.
         let mut shown = f64::NAN;
+        let mut paused = false;
         loop {
             match mpv.wait() {
                 // Only closing the window closes the engine.
@@ -214,10 +240,17 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
                 Event::Changed(name, value) => {
                     if name == "time-pos" {
                         let now = value.as_f64().unwrap_or(f64::NAN);
-                        if (now - shown).abs() < 0.1 {
+                        if !paused && (now - shown).abs() < 0.1 {
                             continue;
                         }
                         shown = now;
+                    } else if name == "pause" {
+                        paused = value == json!(true);
+                        // Where it stopped, exactly. A step of one picture plays for a moment and pauses again.
+                        if let Some(now) = mpv.get("time-pos").and_then(|t| t.parse::<f64>().ok()).filter(|_| paused) {
+                            shown = now;
+                            tell(&app, "time-pos", json!(now));
+                        }
                     }
                     tell(&app, &name, value);
                 }
@@ -278,11 +311,11 @@ fn close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
 fn main() {
     #[cfg(debug_assertions)]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, toggle_play, seek, volume, toggle_mute, fullscreen, stage, settings, set_setting, probe
+        ready, open, toggle_play, seek, jump, step, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting, probe
     ]);
     #[cfg(not(debug_assertions))]
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![ready, open, toggle_play, seek, volume, toggle_mute, fullscreen, stage, settings, set_setting]);
+        .invoke_handler(tauri::generate_handler![ready, open, toggle_play, seek, jump, step, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting]);
     app
         // First, so that a second MMViewer ends before it starts anything else.
         .plugin(tauri_plugin_single_instance::init(started_again))
@@ -299,6 +332,8 @@ fn main() {
             // The page is see-through where the video goes. Shown once it is in its place, so that it does not jump.
             let window = WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?
                 .background_color(Color(0, 0, 0, 0))
+                // The keys belong to MMViewer: no reloading, printing or searching as in a browser.
+                .browser_accelerator_keys(false)
                 .theme(window::theme(settings.get("theme").as_deref()))
                 .visible(false)
                 .build()?;

@@ -9,6 +9,8 @@ MMViewer is new. What it can do so far:
 - Plays video and audio files, with play, pause, seek, volume and full screen
 - Opens a file from its Open button, by dropping it on the window, or by double-click in Windows
 - Keeps one window: the next file you open plays in it
+- Keyboard and mouse: space, arrows, wheel, double-click and a right-click menu. **F1** shows all shortcuts
+- Speed from 0.25× to 4×, one picture at a time, and jumping to a time
 - Light and dark theme
 - Remembers its window, volume and language
 
