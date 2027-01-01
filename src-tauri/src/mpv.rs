@@ -178,6 +178,8 @@ const OPTIONS: &[(&str, &str)] = &[
     ("sub-file-paths", "subs;subtitles;Subs;Subtitles"),
     // A font that has Arabic letters too.
     ("sub-font", "Segoe UI"),
+    // MMViewer itself keeps the screen on while a video plays.
+    ("stop-screensaver", "no"),
     // Downloading is MMGrab's job.
     ("ytdl", "no"),
     // Up to twice as loud as the file is.

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod history;
+mod media;
 mod mpv;
 mod picture;
 mod playlist;
@@ -24,7 +25,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use tauri::{window::Color, AppHandle, DragDropEvent, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{window::Color, AppHandle, LogicalSize, PhysicalPosition, PhysicalSize, DragDropEvent, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 /// The engine starts while the window is being made, so that neither waits for the other.
@@ -90,10 +91,21 @@ struct Shared {
     failures: AtomicUsize,
     backward: AtomicBool,
     full: AtomicBool,
-    /// A test is running: the window stays behind the others and never takes the keyboard.
-    behind: bool,
+    /// Where the window was before it became the small window. None while it is not small.
+    small: Mutex<Option<String>>,
+    /// A test is running, on a desktop of its own. It leaves alone what belongs to the owner:
+    /// the settings, the clipboard, the Pictures folder and the order of the windows.
+    test: bool,
     /// Where pictures of the video are saved.
     pictures: PathBuf,
+    /// The media keys, and what Windows was last told is playing. `sounding` is whether a file
+    /// is open and neither paused nor at its end.
+    keys: Option<media::Keys>,
+    told: Mutex<media::Now>,
+    sounding: AtomicBool,
+    /// For tests: how setting up the taskbar buttons went.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    media_state: String,
     /// How wide the playlist is in the window, in screen dots. 0 while it is closed.
     list_width: AtomicI32,
     /// Where something is being dragged: 0 nowhere, 1 over the video, 2 over the playlist.
@@ -121,6 +133,78 @@ fn title(app: &AppHandle, text: &str) {
 
 fn show_list(app: &AppHandle, shared: &Shared) {
     tell(app, "list", shared.list.lock().unwrap().state());
+    tell_windows(app, shared);
+}
+
+thread_local! {
+    /// The buttons on the taskbar. They belong to the window's own thread.
+    static TASKBAR: std::cell::RefCell<Option<media::Taskbar>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tells Windows what is playing, for its small player and for the taskbar buttons.
+fn tell_windows(app: &AppHandle, shared: &Shared) {
+    let title = shared.playing.lock().unwrap().as_ref().filter(|playing| playing.loaded).map(|playing| playing.file.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let now = media::Now {
+        picture: title.is_some() && shared.engine.get().and_then(|mpv| mpv.get("vid")).is_some_and(|track| track != "no"),
+        playing: title.is_some() && shared.sounding.load(Ordering::Acquire),
+        others: shared.list.lock().unwrap().files.len() > 1,
+        arabic: shared.settings.get("language").is_some_and(|language| language == "ar"),
+        title,
+    };
+    if std::mem::replace(&mut *shared.told.lock().unwrap(), now.clone()) == now {
+        return;
+    }
+    if let Some(keys) = &shared.keys {
+        let _ = keys.show(&now);
+    }
+    let _ = app.run_on_main_thread(move || TASKBAR.with(|taskbar| taskbar.borrow().as_ref().map(|taskbar| taskbar.show(&now))).unwrap_or(()));
+}
+
+/// Plays, or pauses. At the end of a file, playing starts it again.
+fn toggle(mpv: &Mpv, wanted: Option<bool>) {
+    let ended = mpv.get("eof-reached").as_deref() == Some("yes");
+    match wanted {
+        Some(false) => {
+            mpv.set("pause", "yes");
+        }
+        _ if ended => {
+            mpv.command(&["seek", "0", "absolute"]);
+            mpv.set("pause", "no");
+        }
+        Some(true) => {
+            mpv.set("pause", "no");
+        }
+        None => {
+            mpv.command(&["cycle", "pause"]);
+        }
+    }
+}
+
+/// Back to the start of this file first. From there, or right after the start, to the file before.
+fn back(app: &AppHandle, shared: &Shared, mpv: &Mpv) {
+    let far_in = mpv.get("time-pos").and_then(|t| t.parse::<f64>().ok()).is_some_and(|t| t > 3.0);
+    if far_in || !step(app, shared, mpv, false) {
+        mpv.command(&["seek", "0", "absolute"]);
+    }
+}
+
+/// A media key or a taskbar button was pressed.
+fn pressed(app: &AppHandle, press: media::Press) {
+    use media::Press;
+    let shared = app.state::<Shared>();
+    let Some(mpv) = shared.engine.get() else { return };
+    if shared.playing.lock().unwrap().is_none() {
+        return;
+    }
+    match press {
+        Press::Play => toggle(mpv, Some(true)),
+        Press::Pause | Press::Stop => toggle(mpv, Some(false)),
+        Press::Toggle => toggle(mpv, None),
+        Press::Next => {
+            step(app, &shared, mpv, true);
+        }
+        Press::Previous => back(app, &shared, mpv),
+    }
 }
 
 /// Writes down how far the file that is playing has got, for the history and for going on later.
@@ -253,7 +337,7 @@ fn announce(app: &AppHandle, mpv: &Mpv) {
 #[tauri::command(async)]
 fn ready(app: AppHandle, shared: State<Shared>) {
     let Some(mpv) = shared.engine.get() else { return tell(&app, "broken", Value::Null) };
-    mpv.watch(&["time-pos", "duration", "volume", "speed", "sub-delay", "sub-scale", "sub-pos", "audio-delay", "video-zoom", "video-rotate", "video-pan-x", "video-pan-y", "brightness", "contrast", "saturation"], &["pause", "mute", "eof-reached"], &["track-list", "audio-device-list", "video-params"]);
+    mpv.watch(&["time-pos", "duration", "volume", "speed", "sub-delay", "sub-scale", "sub-pos", "audio-delay", "video-zoom", "video-rotate", "video-pan-x", "video-pan-y", "brightness", "contrast", "saturation"], &["pause", "mute", "eof-reached", "idle-active"], &["track-list", "audio-device-list", "video-params"]);
     show_list(&app, &shared);
     tell(&app, "speakers", speakers(mpv));
     if shared.failed.load(Ordering::Acquire) {
@@ -393,11 +477,7 @@ fn picture(what: String, value: String, shared: State<Shared>) {
 /// How wide and high the picture is as it is shown, turned and shaped. For moving a zoomed picture.
 #[tauri::command(async)]
 fn picture_size(shared: State<Shared>) -> Option<(f64, f64)> {
-    let mpv = shared.engine.get()?;
-    let read = |name: &str| mpv.get(name).and_then(|value| value.parse::<f64>().ok());
-    let (wide, high) = (read("video-out-params/dw")?, read("video-out-params/dh")?);
-    let turned = read("video-out-params/rotate").is_some_and(|turn| turn as i64 % 180 == 90);
-    Some(if turned { (high, wide) } else { (wide, high) })
+    size_of_picture(&shared)
 }
 
 /// Saves the picture that is showing as a PNG file. Gives its name, or nothing when it could not be saved.
@@ -417,13 +497,13 @@ fn save_picture(shared: State<Shared>) -> Option<String> {
 fn copy_picture(shared: State<Shared>) -> bool {
     let Some(dib) = shared.engine.get().and_then(Mpv::frame).and_then(|frame| picture::as_dib(&frame)) else { return false };
     // A test leaves the clipboard alone: it is the owner's.
-    shared.behind || picture::copy(&dib)
+    shared.test || picture::copy(&dib)
 }
 
 /// Opens the folder with the saved pictures in Windows.
 #[tauri::command(async)]
 fn open_pictures(shared: State<Shared>) {
-    if !shared.behind && std::fs::create_dir_all(&shared.pictures).is_ok() {
+    if !shared.test && std::fs::create_dir_all(&shared.pictures).is_ok() {
         let _ = std::process::Command::new("explorer").arg(&shared.pictures).spawn();
     }
 }
@@ -488,10 +568,8 @@ fn next(app: AppHandle, shared: State<Shared>) {
 /// Back to the start of this file first. From there, or right after the start, to the file before.
 #[tauri::command(async)]
 fn previous(app: AppHandle, shared: State<Shared>) {
-    let Some(mpv) = shared.engine.get() else { return };
-    let far_in = mpv.get("time-pos").and_then(|t| t.parse::<f64>().ok()).is_some_and(|t| t > 3.0);
-    if far_in || !step(&app, &shared, mpv, false) {
-        mpv.command(&["seek", "0", "absolute"]);
+    if let Some(mpv) = shared.engine.get() {
+        back(&app, &shared, mpv);
     }
 }
 
@@ -601,12 +679,8 @@ fn list_area(width: i32, shared: State<Shared>) {
 
 #[tauri::command(async)]
 fn toggle_play(shared: State<Shared>) {
-    let Some(mpv) = shared.engine.get() else { return };
-    if mpv.get("eof-reached").as_deref() == Some("yes") {
-        mpv.command(&["seek", "0", "absolute"]);
-        mpv.set("pause", "no");
-    } else {
-        mpv.command(&["cycle", "pause"]);
+    if let Some(mpv) = shared.engine.get() {
+        toggle(mpv, None);
     }
 }
 
@@ -663,6 +737,95 @@ fn fullscreen(on: bool, window: WebviewWindow, shared: State<Shared>) {
     let _ = window.set_fullscreen(on);
 }
 
+/// Keeps the window above all others, or lets it be covered again. Remembered.
+#[tauri::command]
+fn on_top(on: bool, window: WebviewWindow, shared: State<Shared>) {
+    let _ = window.set_always_on_top(on);
+    let _ = shared.settings.set("top", if on { "on" } else { "off" });
+}
+
+/// How wide and high the picture is as it is shown, turned and shaped.
+fn size_of_picture(shared: &Shared) -> Option<(f64, f64)> {
+    let mpv = shared.engine.get()?;
+    let read = |name: &str| mpv.get(name).and_then(|value| value.parse::<f64>().ok()).filter(|n| *n > 0.0);
+    let (wide, high) = (read("video-out-params/dw")?, read("video-out-params/dh")?);
+    let turned = read("video-out-params/rotate").is_some_and(|turn| turn as i64 % 180 == 90);
+    Some(if turned { (high, wide) } else { (wide, high) })
+}
+
+/// The small window: no frame, above all others, in the lower right corner of the screen, in the
+/// shape of the video. Leaving it puts the window back where it was.
+#[tauri::command]
+fn small(on: bool, window: WebviewWindow, shared: State<Shared>) {
+    let mut before = shared.small.lock().unwrap();
+    let Ok(handle) = window.hwnd() else { return };
+    if on == before.is_some() {
+        return;
+    }
+    if !on {
+        let _ = window.set_decorations(true);
+        let _ = window.set_always_on_top(shared.settings.get("top").is_some_and(|top| top == "on"));
+        let _ = window.set_min_size(Some(LogicalSize::new(480.0, 320.0)));
+        if let Some(place) = before.take() {
+            window::put_back(handle.0, &place);
+        }
+        return;
+    }
+    *before = window::place(handle.0, window.is_minimized().unwrap_or(false)).or(Some(String::new()));
+    let _ = window.unmaximize();
+    let _ = window.set_decorations(false);
+    let _ = window.set_always_on_top(!shared.test);
+    let _ = window.set_min_size(Some(LogicalSize::new(240.0, 135.0)));
+    // In the shape of the video, at most 480 wide and high. A song gets a low window, with room
+    // for its name and the buttons.
+    let (wide, high) = size_of_picture(&shared).map_or((480.0, 150.0), |(wide, high)| {
+        let fits = (480.0 / wide).min(480.0 / high);
+        ((wide * fits).max(240.0), (high * fits).max(135.0))
+    });
+    let _ = window.set_size(LogicalSize::new(wide, high));
+    if let (Ok(Some(screen)), Ok(size)) = (window.current_monitor(), window.outer_size()) {
+        let free = screen.work_area();
+        let gap = (24.0 * screen.scale_factor()) as i32;
+        let _ = window.set_position(PhysicalPosition::new(
+            free.position.x + free.size.width as i32 - size.width as i32 - gap,
+            free.position.y + free.size.height as i32 - size.height as i32 - gap,
+        ));
+    }
+}
+
+/// Lets the user move the small window, which has no title bar, by dragging the picture.
+#[tauri::command]
+fn drag_window(window: WebviewWindow) {
+    let _ = window.start_dragging();
+}
+
+/// Makes the window as big as the video needs, or as big as fits on the screen. `extra` is what
+/// the window shows around the video: the bar and the panel.
+#[tauri::command]
+fn fit_window(extra_wide: f64, extra_high: f64, window: WebviewWindow, shared: State<Shared>) -> bool {
+    if shared.full.load(Ordering::Acquire) || shared.small.lock().unwrap().is_some() {
+        return false;
+    }
+    let Some((wide, high)) = size_of_picture(&shared) else { return false };
+    let _ = window.unmaximize();
+    let (Ok(Some(screen)), Ok(outer), Ok(inner), Ok(at)) = (window.current_monitor(), window.outer_size(), window.inner_size(), window.outer_position()) else { return false };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let (extra_wide, extra_high) = (extra_wide * scale, extra_high * scale);
+    let frame = (f64::from(outer.width) - f64::from(inner.width), f64::from(outer.height) - f64::from(inner.height));
+    let free = screen.work_area();
+    let room = (f64::from(free.size.width) - frame.0 - extra_wide, f64::from(free.size.height) - frame.1 - extra_high);
+    let fits = (room.0 / wide).min(room.1 / high).min(1.0).max(0.1);
+    let (wide, high) = ((wide * fits + extra_wide).round(), (high * fits + extra_high).round());
+    let _ = window.set_size(PhysicalSize::new(wide as u32, high as u32));
+    // Moved only as far as needed to be on the screen as a whole.
+    let within = |at: i32, size: f64, from: i32, room: u32| at.min(from + room as i32 - size as i32).max(from);
+    let _ = window.set_position(PhysicalPosition::new(
+        within(at.x, wide + frame.0, free.position.x, free.size.width),
+        within(at.y, high + frame.1, free.position.y, free.size.height),
+    ));
+    true
+}
+
 /// Where the page left room for the video, in screen dots.
 #[tauri::command]
 fn stage(x: i32, y: i32, width: i32, height: i32, shared: State<Shared>) {
@@ -673,7 +836,7 @@ fn stage(x: i32, y: i32, width: i32, height: i32, shared: State<Shared>) {
 
 /// What the page may keep in the settings file, and what else it is told of it.
 const CHOICES: [&str; 3] = ["language", "theme", "list"];
-const TOLD: [&str; 3] = ["sub_color", "sub_letters", "even"];
+const TOLD: [&str; 4] = ["sub_color", "sub_letters", "even", "top"];
 
 #[tauri::command]
 fn settings(app: AppHandle, shared: State<Shared>) -> HashMap<&'static str, String> {
@@ -693,11 +856,36 @@ fn set_setting(key: String, value: String, window: WebviewWindow, shared: State<
     shared.settings.set(&key, &value).is_ok()
 }
 
-/// Only in test builds: reads a value straight from the engine.
+/// Only in test builds: reads a value straight from the engine. "#windows" gives what Windows was
+/// last told is playing, and whether the media keys and the taskbar buttons could be set up.
 #[cfg(debug_assertions)]
 #[tauri::command(async)]
 fn probe(name: String, shared: State<Shared>) -> Option<String> {
+    if name == "#windows" {
+        let told = shared.told.lock().unwrap().clone();
+        return Some(format!("keys {}, {}, title {:?}, picture {}, playing {}, others {}", shared.keys.is_some(), shared.media_state, told.title, told.picture, told.playing, told.others));
+    }
     shared.engine.get()?.get(&name)
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn SetThreadExecutionState(state: u32) -> u32;
+}
+
+/// While something plays, the PC does not go to sleep, and while a video plays the screen stays on.
+/// Always asked from the same thread, because Windows counts it for the thread.
+fn stay_awake(playing: bool, picture: bool) {
+    const UNTIL_CHANGED: u32 = 0x8000_0000;
+    const PC: u32 = 0x1;
+    const SCREEN: u32 = 0x2;
+    let wanted = match (playing, picture) {
+        (false, _) => 0,
+        (true, false) => PC,
+        (true, true) => PC | SCREEN,
+    };
+    // SAFETY: only numbers are passed.
+    unsafe { SetThreadExecutionState(UNTIL_CHANGED | wanted) };
 }
 
 /// Passes on what the engine says, for as long as it runs.
@@ -710,6 +898,8 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
         let mut shown = f64::NAN;
         let mut paused = false;
         let mut saved = Instant::now();
+        // Whether a file is open, and whether it has a picture: for keeping the screen on.
+        let (mut open, mut picture, mut ended) = (false, false, false);
         loop {
             match mpv.wait() {
                 // Only closing the window closes the engine.
@@ -717,6 +907,11 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
                 Event::Loaded => {
                     shared.failures.store(0, Ordering::Release);
                     announce(&app, mpv);
+                    (open, ended) = (true, false);
+                    picture = mpv.get("vid").is_some_and(|track| track != "no");
+                    stay_awake(!paused, picture);
+                    shared.sounding.store(!paused, Ordering::Release);
+                    tell_windows(&app, &shared);
                     let continued = shared.playing.lock().unwrap().as_mut().and_then(|playing| {
                         playing.loaded = true;
                         playing.length = mpv.get("duration").and_then(|d| d.parse().ok()).unwrap_or(0.0);
@@ -773,6 +968,20 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
                         if paused {
                             remember(&shared);
                         }
+                        stay_awake(open && !paused && !ended, picture);
+                        shared.sounding.store(open && !paused && !ended, Ordering::Release);
+                        tell_windows(&app, &shared);
+                    } else if name == "eof-reached" {
+                        ended = value == json!(true);
+                        stay_awake(open && !paused && !ended, picture);
+                        shared.sounding.store(open && !paused && !ended, Ordering::Release);
+                        tell_windows(&app, &shared);
+                    } else if name == "idle-active" {
+                        // Nothing is open any more.
+                        open = open && value != json!(true);
+                        stay_awake(open && !paused && !ended, picture);
+                        shared.sounding.store(open && !paused && !ended, Ordering::Release);
+                        tell_windows(&app, &shared);
                         // Where it stopped, exactly. A step of one picture plays for a moment and pauses again.
                         if let Some(now) = mpv.get("time-pos").and_then(|t| t.parse::<f64>().ok()).filter(|_| paused) {
                             shown = now;
@@ -825,7 +1034,7 @@ fn arrived(app: &AppHandle, shared: &Shared, file: PathBuf) {
 /// A second MMViewer was started. Its file plays in this one, which comes to the front.
 fn started_again(app: &AppHandle, words: Vec<String>, folder: String) {
     let Some(shared) = app.try_state::<Shared>() else { return };
-    if let Some(window) = app.get_webview_window("main").filter(|_| !shared.behind) {
+    if let Some(window) = app.get_webview_window("main").filter(|_| !shared.test) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
@@ -856,7 +1065,10 @@ fn close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
     static CLOSING: AtomicBool = AtomicBool::new(false);
     let first = !CLOSING.swap(true, Ordering::AcqRel);
     if first && !shared.full.load(Ordering::Acquire) {
-        if let Some(place) = window::place(window) {
+        // The small window is not the place to open in the next time: the one before it is.
+        let before_small = shared.small.lock().unwrap().clone().filter(|place| !place.is_empty());
+        let place = before_small.or_else(|| window::place(window.hwnd().ok()?.0, window.is_minimized().unwrap_or(false)));
+        if let Some(place) = place {
             let _ = shared.settings.set("window", &place);
         }
     }
@@ -882,14 +1094,19 @@ fn close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
 }
 
 fn main() {
+    // A test never opens a window where the owner works.
+    if std::env::var_os("MMVIEWER_TEST").is_some() && window::on_owner_desktop() {
+        eprintln!("MMViewer: a test does not start on the owner's desktop. Start it with common/testing/quiet.py.");
+        return;
+    }
     #[cfg(debug_assertions)]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, sound, picture, picture_size, save_picture, copy_picture, open_pictures,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting, probe
     ]);
     #[cfg(not(debug_assertions))]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, sound, picture, picture_size, save_picture, copy_picture, open_pictures,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle, sound, picture, picture_size, save_picture, copy_picture, open_pictures, on_top, small, drag_window, fit_window,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting
     ]);
     app
@@ -897,10 +1114,9 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(started_again))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            // Tests run while the owner uses the PC, so they ask for a window that stays out of the way.
-            let behind = std::env::var_os("MMVIEWER_TEST").is_some_and(|how| how == "behind");
             // A test, and a copy made for testing, keep their settings apart from the installed app's.
-            let testing = behind || app.config().identifier.ends_with(".test");
+            let test = std::env::var_os("MMVIEWER_TEST").is_some();
+            let testing = test || app.config().identifier.ends_with(".test");
             let kept_in = if testing { "MMViewer-Test" } else { "MMViewer" };
             let settings = Settings::new(kept_in);
             let list = Playlist::new(settings.get("repeat"), settings.get("shuffle").is_some_and(|s| s == "on"));
@@ -928,15 +1144,16 @@ fn main() {
                 .browser_accelerator_keys(false)
                 .theme(window::theme(settings.get("theme").as_deref()))
                 .visible(false)
-                .focused(!behind)
+                .focused(!test)
                 .build()?;
             if let Some(place) = settings.get("window") {
-                window::set_place(window.hwnd()?.0, &place, !behind);
+                window::set_place(window.hwnd()?.0, &place);
             }
-            if behind {
-                window::show_behind(window.hwnd()?.0);
-            } else {
-                window.show()?;
+            window.show()?;
+
+            // Above all other windows, if the user left it so.
+            if !test && settings.get("top").is_some_and(|top| top == "on") {
+                let _ = window.set_always_on_top(true);
             }
 
             let stage = Stage::new(window.hwnd()?.0);
@@ -951,6 +1168,12 @@ fn main() {
             }
             // Saved pictures go to the user's Pictures folder. A test keeps its own out of there.
             let pictures = if testing { std::env::temp_dir().join("MMViewer-Test-Pictures") } else { app.path().picture_dir().unwrap_or_default().join("MMViewer") };
+            // The media keys and the taskbar buttons. In a test the keys stay with the owner.
+            let (for_keys, for_taskbar) = (app.handle().clone(), app.handle().clone());
+            let keys = media::Keys::new(window.hwnd()?.0, !test, Box::new(move |press| pressed(&for_keys, press)));
+            let taskbar = media::Taskbar::new(window.hwnd()?.0, Box::new(move |press| pressed(&for_taskbar, press)));
+            let media_state = format!("keys {:?}, taskbar {:?}", keys.as_ref().err(), taskbar.as_ref().err());
+            TASKBAR.with(|place| *place.borrow_mut() = taskbar.ok());
             app.manage(Shared {
                 engine: engine.clone(),
                 stage,
@@ -962,8 +1185,13 @@ fn main() {
                 failures: AtomicUsize::new(0),
                 backward: AtomicBool::new(false),
                 full: AtomicBool::new(false),
-                behind,
+                small: Mutex::new(None),
+                test,
                 pictures,
+                keys: keys.ok(),
+                told: Mutex::default(),
+                sounding: AtomicBool::new(false),
+                media_state,
                 list_width: AtomicI32::new(0),
                 dragging: AtomicU8::new(0),
                 arrival: Mutex::new((Instant::now() - Duration::from_secs(60), None)),

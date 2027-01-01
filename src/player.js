@@ -20,6 +20,9 @@ const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4]
 const now = { file: null, video: true, 'time-pos': 0, duration: 0, pause: false, mute: false, volume: 100, speed: 1, 'eof-reached': false, 'sub-delay': 0, 'sub-scale': 1, 'sub-pos': 100, 'audio-delay': 0, 'video-zoom': 0, 'video-rotate': 0, 'video-pan-x': 0, 'video-pan-y': 0, brightness: 0, contrast: 0, saturation: 0 }
 let dragging = false
 let full = false
+// The small window on top, and whether the window stays above all others.
+let small = false
+let above = false
 let problem = null // kept in English, so that it can be shown again in the other language
 let theme = 'system'
 // The playlist as the app last told it, and the row the user clicked.
@@ -73,6 +76,8 @@ function show() {
   const silent = now.mute || now.volume === 0
   button(muteBtn, silent ? 'muted' : 'sound', now.mute ? 'Sound on' : 'Sound off')
   button(fullBtn, full ? 'small' : 'full', full ? 'Leave full screen' : 'Full screen')
+  tip($('smallBtn'), small ? 'Leave the small window' : 'Small window on top')
+  $('smallBtn').setAttribute('aria-pressed', String(small))
   tip($('openBtn'), 'Open')
   tip($('settingsBtn'), 'Settings')
   tip(seek, 'Place in the file')
@@ -198,6 +203,7 @@ function shift(direction) {
 }
 
 function setFull(on) {
+  if (small) return
   full = on
   document.body.classList.toggle('full', on)
   api.fullscreen(on)
@@ -210,6 +216,31 @@ $('openBtn').onclick = $('startBtn').onclick = openFile
 playBtn.onclick = togglePlay
 muteBtn.onclick = toggleMute
 fullBtn.onclick = () => setFull(!full)
+
+// The small window: only the picture, above all other windows. The bar shows while the mouse is on it.
+function setSmall(on) {
+  if (full) setFull(false)
+  small = on
+  closeMenu()
+  document.body.classList.toggle('small', on)
+  api.small(on)
+  reportSide()
+  wake()
+  show()
+}
+$('smallBtn').onclick = () => setSmall(!small)
+
+function setTop(on) {
+  above = on
+  api.onTop(on)
+  note(t(on ? 'Always on top: on' : 'Always on top: off'))
+}
+// As big as the video, or as big as fits on the screen.
+function fitWindow() {
+  if (full || small || !playing()) return
+  const r = stage.getBoundingClientRect()
+  api.fitWindow(innerWidth - r.width, innerHeight - r.height)
+}
 volume.oninput = () => setVolume(Number(volume.value))
 volume.onchange = () => volume.blur()
 
@@ -245,7 +276,7 @@ const busy = () => $('bar').matches(':hover') || !menu.hidden || document.queryS
 function wake() {
   document.body.classList.remove('idle')
   clearTimeout(sleep)
-  if (full) sleep = setTimeout(() => !busy() && document.body.classList.add('idle'), 2500)
+  if (full || small) sleep = setTimeout(() => !busy() && document.body.classList.add('idle'), 2500)
 }
 addEventListener('mousemove', wake)
 
@@ -302,7 +333,7 @@ function setList(open, keep = true) {
 }
 // Shows this half of the panel. Asked for again while it shows, the panel closes.
 function openTab(name) {
-  if (full) return
+  if (full || small) return
   if (!side.hidden && tab === name) return setList(false)
   tab = name
   setList(true)
@@ -593,6 +624,18 @@ for (const [name, what] of Object.entries(LOOKS)) {
 
 // Dragging a zoomed picture moves it. It cannot be pushed out of the window.
 let grip = null
+// The small window has no title bar: dragging its picture moves the window.
+let held = null
+stage.addEventListener('mousedown', (e) => {
+  if (small && e.button === 0 && zoomed() <= 1.01) held = { x: e.screenX, y: e.screenY }
+})
+addEventListener('mousemove', (e) => {
+  if (!held || Math.hypot(e.screenX - held.x, e.screenY - held.y) < 5) return
+  held = null
+  api.dragWindow()
+})
+addEventListener('mouseup', () => { held = null })
+
 stage.addEventListener('mousedown', async (e) => {
   if (e.button !== 0 || zoomed() <= 1.01 || !playing() || e.target.closest('button')) return
   const from = { x: e.clientX, y: e.clientY, across: now['video-pan-x'] || 0, down: now['video-pan-y'] || 0 }
@@ -616,6 +659,15 @@ addEventListener('mouseup', () => {
   grip = null
   document.body.classList.remove('moving')
 })
+
+function windowMenu(x, y) {
+  openMenu([
+    [t(full ? 'Leave full screen' : 'Full screen'), 'F', () => setFull(!full), small ? 'off' : ''],
+    [t(small ? 'Leave the small window' : 'Small window on top'), 'W', () => setSmall(!small)],
+    [t('Always on top'), 'T', () => setTop(!above), above ? 'chosen' : ''],
+    [t('Window as big as the video'), '1', fitWindow, full || small || !playing() ? 'off' : '']
+  ], x, y)
+}
 
 function pictureMenu(x, y) {
   const off = playing() ? '' : 'off'
@@ -750,9 +802,9 @@ function mainMenu(x, y) {
     [t('Picture'), language === 'ar' ? '‹' : '›', () => pictureMenu(x, y)],
     null,
     [t(now.mute ? 'Sound on' : 'Sound off'), 'M', toggleMute],
-    [t(full ? 'Leave full screen' : 'Full screen'), 'F', () => setFull(!full)],
-    [t('Playlist'), 'L', () => openTab('list'), full ? 'off' : ''],
-    [t('History'), 'H', () => openTab('past'), full ? 'off' : ''],
+    [t('Window'), language === 'ar' ? '‹' : '›', () => windowMenu(x, y)],
+    [t('Playlist'), 'L', () => openTab('list'), full || small ? 'off' : ''],
+    [t('History'), 'H', () => openTab('past'), full || small ? 'off' : ''],
     null,
     [t('Shortcuts'), 'F1', showKeys],
     [t('Settings'), '', () => $('settings').showModal()]
@@ -834,6 +886,10 @@ const KEYS = {
   KeyC: [null, copyPicture],
   KeyR: [turn],
   KeyI: [() => openTab('picture')],
+  KeyT: [() => setTop(!above)],
+  KeyW: [() => setSmall(!small)],
+  Digit1: [fitWindow],
+  Numpad1: [fitWindow],
   KeyA: [() => openTab('sound')],
   KeyJ: [() => shiftSound(-0.1)],
   KeyK: [() => shiftSound(0.1)],
@@ -849,13 +905,16 @@ const KEYS = {
   KeyO: [null, openFile]
 }
 // Holding these down does nothing more.
-const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'KeyH', 'KeyS', 'KeyA', 'KeyV', 'KeyC', 'KeyR', 'KeyI', 'Delete']
+const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'KeyH', 'KeyS', 'KeyA', 'KeyV', 'KeyC', 'KeyR', 'KeyI', 'KeyT', 'KeyW', 'Digit1', 'Numpad1', 'Delete']
 
 addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]') || e.altKey || e.metaKey) return
   // While the user types in the search box, the keys are letters.
   if (document.activeElement?.id === 'search') return e.code === 'Escape' && document.activeElement.blur()
-  if (e.code === 'Escape') return menu.hidden ? full && setFull(false) : closeMenu()
+  if (e.code === 'Escape') {
+    if (!menu.hidden) return closeMenu()
+    return small ? setSmall(false) : full && setFull(false)
+  }
   // A button or slider reached with Tab keeps its own keys.
   const at = document.activeElement
   if (at?.tagName === 'BUTTON' && (e.code === 'Space' || e.code === 'Enter')) return
@@ -868,7 +927,8 @@ addEventListener('keydown', (e) => {
 })
 
 stage.addEventListener('dblclick', (e) => {
-  if (!e.target.closest('button')) setFull(!full)
+  if (e.target.closest('button')) return
+  small ? setSmall(false) : setFull(!full)
 })
 
 // One notch of the wheel is 100. A touchpad sends many small parts, which are added up.
@@ -911,6 +971,9 @@ const SHORTCUTS = [
   [['R'], 'Turn the picture'],
   [['Ctrl', 'Mouse wheel'], 'Zoom'],
   [['I'], 'Picture'],
+  [['T'], 'Always on top'],
+  [['W'], 'Small window on top'],
+  [['1'], 'Window as big as the video'],
   [['Delete'], 'Remove from the playlist'],
   [['F', '~or', 'Double-click'], 'Full screen'],
   [['Esc'], 'Leave full screen, close a menu'],
@@ -993,6 +1056,7 @@ async function begin() {
   if (/^#[0-9a-f]{6}$/i.test(kept.sub_color ?? '')) subColor = kept.sub_color.toUpperCase()
   if (LETTERS.some(([, value]) => value === kept.sub_letters)) subLetters = kept.sub_letters
   even = kept.even === 'on'
+  above = kept.top === 'on'
   if (kept.list && kept.list !== 'closed') {
     tab = kept.list in TABS ? kept.list : 'list'
     setList(true, false)
