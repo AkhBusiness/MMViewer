@@ -17,7 +17,7 @@ const THEMES = [['Same as Windows', 'system'], ['Light', 'light'], ['Dark', 'dar
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4]
 
 // What the app last said. Nothing here is guessed by the page.
-const now = { file: null, video: true, 'time-pos': 0, duration: 0, pause: false, mute: false, volume: 100, speed: 1, 'eof-reached': false }
+const now = { file: null, video: true, 'time-pos': 0, duration: 0, pause: false, mute: false, volume: 100, speed: 1, 'eof-reached': false, 'sub-delay': 0, 'sub-scale': 1, 'sub-pos': 100 }
 let dragging = false
 let full = false
 let problem = null // kept in English, so that it can be shown again in the other language
@@ -27,6 +27,11 @@ let list = { names: [], now: null, repeat: 'off', shuffle: false }
 let picked = null
 // The half of the left panel that shows: 'list' or 'past'. And what was played, newest first.
 let tab = 'list'
+const TABS = { list: 'Playlist', past: 'History', subs: 'Subtitles' }
+// The subtitle and sound tracks of the file, and how the subtitles look.
+let tracks = []
+let subColor = '#FFFFFF'
+let subLetters = 'auto'
 let past = []
 let missing = new Set()
 let pickedPast = null
@@ -98,6 +103,10 @@ function changed(name, value) {
     return showList()
   }
   if (name === 'history') return loadPast()
+  if (name === 'tracks') {
+    tracks = value
+    return showSubs()
+  }
   if (name === 'continued') return note(`${t('Continued from')} ${clock(value)}`, 3000)
   if (name === 'file') {
     problem = null
@@ -107,8 +116,17 @@ function changed(name, value) {
     $('startBtn').hidden = $('hint').hidden = $('openBtn').disabled = name === 'broken'
     return show()
   }
+  // What the user has just changed here is newer than what the app still reports of it.
+  if (Date.now() - (touched[name] ?? 0) < 700) return
   now[name] = value
+  if (name.startsWith('sub-')) showSubs()
   show()
+}
+// When the user last changed a value here, by its name.
+const touched = {}
+function change(name, value) {
+  now[name] = value
+  touched[name] = Date.now()
 }
 
 // ---- What the user can do ----
@@ -132,7 +150,7 @@ function toggleMute() {
 }
 
 function setVolume(level) {
-  now.volume = Math.min(100, Math.max(0, Math.round(level)))
+  change('volume', Math.min(100, Math.max(0, Math.round(level))))
   api.volume(now.volume)
   note(`${t('Volume')} ${now.volume}%`)
   show()
@@ -147,7 +165,7 @@ function hop(seconds) {
 }
 
 function setSpeed(speed) {
-  now.speed = speed
+  change('speed', speed)
   api.speed(speed)
   note(`${t('Speed')} ${times(speed)}`)
   show()
@@ -247,14 +265,16 @@ function reportSide() {
   api.listArea(Math.round(side.getBoundingClientRect().width * devicePixelRatio))
 }
 function showTab() {
-  $('listPane').hidden = tab !== 'list'
-  $('pastPane').hidden = tab !== 'past'
-  $('tabList').setAttribute('aria-selected', String(tab === 'list'))
-  $('tabPast').setAttribute('aria-selected', String(tab === 'past'))
+  for (const [name, text] of Object.entries(TABS)) {
+    $(`${name}Pane`).hidden = tab !== name
+    $(`tab-${name}`).setAttribute('aria-selected', String(tab === name))
+    tip($(`tab-${name}`), text)
+  }
+  $('tabName').textContent = t(TABS[tab])
 }
 function setList(open, keep = true) {
   side.hidden = !open
-  if (keep) api.setSetting('list', open ? (tab === 'past' ? 'past' : 'open') : 'closed')
+  if (keep) api.setSetting('list', open ? (tab === 'list' ? 'open' : tab) : 'closed')
   showTab()
   reportSide()
   show()
@@ -266,8 +286,7 @@ function openTab(name) {
   tab = name
   setList(true)
 }
-$('tabList').onclick = () => side.hidden || tab !== 'list' ? openTab('list') : null
-$('tabPast').onclick = () => side.hidden || tab !== 'past' ? openTab('past') : null
+for (const name of Object.keys(TABS)) $(`tab-${name}`).onclick = () => tab !== name && openTab(name)
 
 $('listBtn').onclick = () => setList(side.hidden)
 $('prevBtn').onclick = () => api.previous()
@@ -304,6 +323,110 @@ addEventListener('mouseup', () => {
   markRows()
 })
 $('items').addEventListener('dblclick', (e) => rowOf(e.target) >= 0 && api.playItem(rowOf(e.target)))
+
+// ---- Subtitles ----
+
+const COLORS = [['White', '#FFFFFF'], ['Yellow', '#FFE94A'], ['Green', '#7CFC8A'], ['Light blue', '#7FE7FF']]
+const LETTERS = [['Found by itself', 'auto'], ['Arabic', 'cp1256'], ['Western', 'cp1252']]
+// Files name some languages in an older way.
+const OLD_CODES = { ger: 'de', fre: 'fr', chi: 'zh', per: 'fa', dut: 'nl', may: 'ms', gre: 'el', cze: 'cs', rum: 'ro', ice: 'is', arm: 'hy', alb: 'sq' }
+
+function languageName(code) {
+  try {
+    return new Intl.DisplayNames([language], { type: 'language' }).of(OLD_CODES[code] ?? code) ?? code
+  } catch {
+    return code
+  }
+}
+// A subtitle file is known by its name, a track inside the video by its title or language.
+function trackName(track, place) {
+  if (track.file) return track.file
+  const spoken = track.language && track.language !== 'und' ? languageName(track.language) : ''
+  if (track.title && spoken) return `${track.title} (${spoken})`
+  return track.title || spoken || t('Track {n}', { n: place + 1 })
+}
+const subs = () => tracks.filter((track) => track.kind === 'sub')
+const seconds = (amount) => `${amount > 0 ? '+' : ''}${amount.toFixed(1)} s`
+
+function choice(text, chosen, action) {
+  const b = Object.assign(document.createElement('button'), { textContent: text, title: text, dir: 'auto', onclick: action })
+  b.setAttribute('role', 'radio')
+  b.setAttribute('aria-checked', String(chosen))
+  return b
+}
+
+function showSubs() {
+  const all = subs()
+  $('subTracks').replaceChildren(...(all.length
+    ? [choice(t('Off'), !all.some((track) => track.chosen), () => pickSub('no')), ...all.map((track, i) => choice(trackName(track, i), track.chosen, () => pickSub(track.id)))]
+    : [Object.assign(document.createElement('p'), { textContent: t('This file has no subtitles.') })]))
+  $('subFileBtn').disabled = !playing()
+  if (document.activeElement !== $('subSize')) $('subSize').value = now['sub-scale']
+  if (document.activeElement !== $('subPlace')) $('subPlace').value = 100 - now['sub-pos']
+  $('subDelay').textContent = seconds(now['sub-delay'] || 0)
+  tip($('subEarlier'), 'Earlier')
+  tip($('subLater'), 'Later')
+  $('subColors').replaceChildren(...COLORS.map(([text, color]) => {
+    const b = Object.assign(document.createElement('button'), { className: 'swatch', title: t(text), onclick: () => {
+      subColor = color
+      api.subtitle('color', color)
+      showSubs()
+    } })
+    b.style.background = color
+    b.setAttribute('aria-label', t(text))
+    b.setAttribute('aria-pressed', String(color === subColor))
+    return b
+  }))
+  $('subLetters').replaceChildren(...LETTERS.map(([text, value]) => new Option(t(text), value)))
+  $('subLetters').value = subLetters
+}
+
+function pickSub(id) {
+  for (const track of subs()) track.chosen = track.id === id
+  api.subtitle('track', id)
+  showSubs()
+}
+function toggleSubs() {
+  const all = subs()
+  if (!all.length) return note(t('This file has no subtitles.'))
+  if (all.some((track) => track.chosen)) {
+    pickSub('no')
+    return note(t('Subtitles: off'))
+  }
+  pickSub(all[0].id)
+  note(`${t('Subtitles')}: ${trackName(all[0], 0)}`)
+}
+function shiftSubs(by) {
+  change('sub-delay', Math.round(((now['sub-delay'] || 0) + by) * 10) / 10)
+  api.subtitle('delay', now['sub-delay'])
+  note(`${t('Subtitle timing')}: ${seconds(now['sub-delay'])}`)
+  showSubs()
+}
+const openSubtitle = () => playing() && api.openSubtitle([t('Subtitles'), t('All files')])
+
+$('subFileBtn').onclick = openSubtitle
+$('subSize').oninput = () => api.subtitle('size', $('subSize').value)
+$('subPlace').oninput = () => api.subtitle('place', 100 - $('subPlace').value)
+$('subSize').onchange = $('subPlace').onchange = (e) => e.target.blur()
+$('subEarlier').onclick = () => shiftSubs(-0.1)
+$('subLater').onclick = () => shiftSubs(0.1)
+$('subReset').onclick = () => shiftSubs(-(now['sub-delay'] || 0))
+$('subLetters').onchange = () => {
+  subLetters = $('subLetters').value
+  api.subtitle('letters', subLetters)
+  $('subLetters').blur()
+}
+
+function subsMenu(x, y) {
+  const all = subs()
+  openMenu([
+    [t('Off'), 'V', () => pickSub('no'), all.some((track) => track.chosen) ? '' : 'chosen'],
+    ...all.map((track, i) => [trackName(track, i), '', () => pickSub(track.id), track.chosen ? 'chosen' : '']),
+    null,
+    [t('Open a subtitle file'), '', openSubtitle, playing() ? '' : 'off'],
+    [t('More'), 'S', () => (side.hidden || tab !== 'subs') && openTab('subs'), full ? 'off' : '']
+  ], x, y)
+}
 
 // ---- History ----
 
@@ -422,6 +545,7 @@ function mainMenu(x, y) {
     [t('Previous'), 'PageUp', () => api.previous(), off],
     [`${t('Speed')}: ${times(now.speed)}`, language === 'ar' ? '‹' : '›', () => speedMenu(x, y)],
     [t('Jump to a time'), 'Ctrl+G', askTime, off],
+    [t('Subtitles'), language === 'ar' ? '‹' : '›', () => subsMenu(x, y)],
     null,
     [t(now.mute ? 'Sound on' : 'Sound off'), 'M', toggleMute],
     [t(full ? 'Leave full screen' : 'Full screen'), 'F', () => setFull(!full)],
@@ -449,7 +573,7 @@ addEventListener('mousedown', (e) => {
 })
 addEventListener('blur', closeMenu)
 // A click on a button of the bar leaves the keys with the player, not with that button.
-for (const bar of [$('bar'), $('sideBar'), $('tabs'), $('pastBar')]) bar.addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault())
+for (const bar of [$('bar'), $('sideBar'), $('tabs'), $('pastBar'), $('subsPane')]) bar.addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault())
 
 // ---- Jump to a time ----
 
@@ -504,6 +628,10 @@ const KEYS = {
   KeyP: [() => playing() && api.previous()],
   KeyL: [() => openTab('list')],
   KeyH: [() => openTab('past')],
+  KeyS: [() => openTab('subs')],
+  KeyV: [toggleSubs],
+  KeyZ: [() => shiftSubs(-0.1)],
+  KeyX: [() => shiftSubs(0.1)],
   Delete: [() => {
     if (side.hidden) return
     if (tab === 'list' && picked !== null) api.removeItem(picked)
@@ -513,7 +641,7 @@ const KEYS = {
   KeyO: [null, openFile]
 }
 // Holding these down does nothing more.
-const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'KeyH', 'Delete']
+const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'KeyH', 'KeyS', 'KeyV', 'Delete']
 
 addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]') || e.altKey || e.metaKey) return
@@ -563,6 +691,9 @@ const SHORTCUTS = [
   [['PageUp', '~or', 'P'], 'Previous file'],
   [['L'], 'Playlist'],
   [['H'], 'History'],
+  [['V'], 'Subtitles on or off'],
+  [['Z', 'X'], 'Subtitles earlier or later'],
+  [['S'], 'Subtitles'],
   [['Delete'], 'Remove from the playlist'],
   [['F', '~or', 'Double-click'], 'Full screen'],
   [['Esc'], 'Leave full screen, close a menu'],
@@ -608,6 +739,8 @@ function setLanguage(code) {
   $('theme').replaceChildren(...THEMES.map(([text, value]) => new Option(t(text), value)))
   $('theme').value = theme
   showPast()
+  showSubs()
+  showTab()
   show()
 }
 
@@ -638,8 +771,10 @@ async function begin() {
   $('version').textContent = kept.version ?? ''
   setLanguage(kept.language === 'ar' ? 'ar' : 'en')
   if (kept.language !== 'ar' && kept.language !== 'en') $('welcome').showModal()
-  if (kept.list === 'open' || kept.list === 'past') {
-    tab = kept.list === 'past' ? 'past' : 'list'
+  if (/^#[0-9a-f]{6}$/i.test(kept.sub_color ?? '')) subColor = kept.sub_color.toUpperCase()
+  if (LETTERS.some(([, value]) => value === kept.sub_letters)) subLetters = kept.sub_letters
+  if (kept.list && kept.list !== 'closed') {
+    tab = kept.list in TABS ? kept.list : 'list'
     setList(true, false)
   }
   loadPast()

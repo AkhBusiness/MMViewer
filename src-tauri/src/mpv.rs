@@ -31,6 +31,7 @@ struct RawEndFile {
     error: c_int,
 }
 
+const NO_VALUE: c_int = 0;
 const FLAG: c_int = 3;
 const DOUBLE: c_int = 5;
 const SHUTDOWN: c_int = 1;
@@ -128,6 +129,11 @@ const OPTIONS: &[(&str, &str)] = &[
     ("load-positioning", "no"),
     ("load-commands", "no"),
     ("load-context-menu", "no"),
+    // A subtitle file beside the video, or in a folder for subtitles beside it, is found by itself.
+    ("sub-auto", "fuzzy"),
+    ("sub-file-paths", "subs;subtitles;Subs;Subtitles"),
+    // A font that has Arabic letters too.
+    ("sub-font", "Segoe UI"),
     // Downloading is MMGrab's job.
     ("ytdl", "no"),
     ("volume-max", "100"),
@@ -202,7 +208,8 @@ impl Mpv {
     }
 
     /// Asks to be told the value now and at every change. Asking again tells all the values again.
-    pub fn watch(&self, numbers: &[&str], switches: &[&str]) {
+    /// Of `others` only the change itself is told, without the value.
+    pub fn watch(&self, numbers: &[&str], switches: &[&str], others: &[&str]) {
         if !self.is_open() {
             return;
         }
@@ -214,6 +221,9 @@ impl Mpv {
             }
             for name in switches {
                 (self.api.observe_property)(self.handle, 1, text(name).as_ptr(), FLAG);
+            }
+            for name in others {
+                (self.api.observe_property)(self.handle, 1, text(name).as_ptr(), NO_VALUE);
             }
         }
     }

@@ -74,6 +74,31 @@ const ARABIC = {
   'Continued from': 'تمت المتابعة من',
   'Remove from history': 'إزالة من السجل',
   'File not found': 'الملف غير موجود',
+  'Subtitles': 'الترجمة',
+  'Off': 'إيقاف',
+  'Track {n}': 'المسار {n}',
+  'Open a subtitle file': 'فتح ملف ترجمة',
+  'Size': 'الحجم',
+  'Height on the picture': 'الارتفاع على الصورة',
+  'Color': 'اللون',
+  'White': 'أبيض',
+  'Yellow': 'أصفر',
+  'Green': 'أخضر',
+  'Light blue': 'أزرق فاتح',
+  'Timing': 'التوقيت',
+  'Earlier': 'أبكر',
+  'Later': 'أبعد',
+  'Reset': 'إعادة',
+  'Letters of old subtitle files': 'حروف ملفات الترجمة القديمة',
+  'Found by itself': 'تلقائي',
+  'Arabic': 'عربية',
+  'Western': 'غربية',
+  'Subtitles: off': 'الترجمة: متوقفة',
+  'This file has no subtitles.': 'لا توجد ترجمة في هذا الملف.',
+  'Subtitle timing': 'توقيت الترجمة',
+  'Subtitles on or off': 'تشغيل الترجمة أو إيقافها',
+  'Subtitles earlier or later': 'الترجمة أبكر أو أبعد',
+  'More': 'المزيد',
   'Video and audio': 'فيديو وصوت',
   'Video': 'فيديو',
   'Audio': 'صوت',
@@ -83,7 +108,7 @@ const ARABIC = {
 }
 
 let language = 'en'
-const t = (text) => (language === 'ar' && ARABIC[text]) || text
+const t = (text, values = {}) => ((language === 'ar' && ARABIC[text]) || text).replace(/\{(\w+)\}/g, (all, key) => values[key] ?? all)
 
 function translatePage() {
   document.documentElement.lang = language

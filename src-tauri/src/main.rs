@@ -8,7 +8,7 @@ mod window;
 
 use history::History;
 use mpv::{Event, Mpv};
-use playlist::{Playlist, AUDIO, LISTS, VIDEO};
+use playlist::{Playlist, AUDIO, LISTS, SUBS, VIDEO};
 use pmm_common::settings::Settings;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -43,6 +43,25 @@ impl Engine {
     }
 }
 
+/// The settings file, used by one thread at a time. Two changes at the same moment would otherwise
+/// each write the file as they read it, and one of them, or everything, would be lost.
+struct Kept {
+    file: Settings,
+    turn: Mutex<()>,
+}
+
+impl Kept {
+    fn get(&self, key: &str) -> Option<String> {
+        let _turn = self.turn.lock().unwrap();
+        self.file.get(key)
+    }
+
+    fn set(&self, key: &str, value: &str) -> std::io::Result<()> {
+        let _turn = self.turn.lock().unwrap();
+        self.file.set(key, value)
+    }
+}
+
 /// The file that is playing, and how far it has got.
 struct Playing {
     file: PathBuf,
@@ -59,7 +78,7 @@ struct Playing {
 struct Shared {
     engine: Arc<Engine>,
     stage: Option<Stage>,
-    settings: Settings,
+    settings: Kept,
     list: Mutex<Playlist>,
     history: Mutex<History>,
     playing: Mutex<Option<Playing>>,
@@ -122,6 +141,9 @@ fn start(app: &AppHandle, shared: &Shared, mpv: &Mpv, index: usize) {
     shared.failed.store(false, Ordering::Release);
     // The file before may have ended, which leaves the engine paused.
     mpv.set("pause", "no");
+    // A track chosen by hand and a changed timing belong to the file before.
+    mpv.set("sid", if shared.settings.get("subs").is_some_and(|s| s == "off") { "no" } else { "auto" });
+    mpv.set("sub-delay", "0");
     let file = file.to_string_lossy();
     match from {
         Some(at) => mpv.command(&["loadfile", &file, "replace", "-1", &format!("start={at:.3}")]),
@@ -153,6 +175,16 @@ fn step(app: &AppHandle, shared: &Shared, mpv: &Mpv, forward: bool) -> bool {
 /// or are added to its end.
 fn load(app: &AppHandle, shared: &Shared, chosen: &[PathBuf], add: bool) {
     let Some(mpv) = shared.engine.get() else { return };
+    // Subtitle files are for the video that is playing.
+    if !chosen.is_empty() && chosen.iter().all(|file| playlist::is_subtitle(file)) {
+        if shared.playing.lock().unwrap().as_ref().is_some_and(|playing| playing.loaded) {
+            for file in chosen {
+                mpv.command(&["sub-add", &file.to_string_lossy(), "select"]);
+            }
+            let _ = shared.settings.set("subs", "on");
+        }
+        return;
+    }
     let (files, first) = playlist::gather(chosen, !add);
     if files.is_empty() {
         return;
@@ -177,6 +209,19 @@ fn load(app: &AppHandle, shared: &Shared, chosen: &[PathBuf], add: bool) {
     }
 }
 
+/// The subtitle and sound tracks of the file that is playing, as the page shows them.
+fn tracks(mpv: &Mpv) -> Value {
+    let all: Value = mpv.get("track-list").and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let wanted = all.as_array().into_iter().flatten().filter(|track| track["type"] == "sub" || track["type"] == "audio");
+    wanted
+        .map(|track| {
+            // A subtitle file is known by its name.
+            let file = track["external-filename"].as_str().and_then(|file| Path::new(file).file_name()).map(|name| name.to_string_lossy().into_owned());
+            json!({ "id": track["id"], "kind": track["type"], "title": track["title"], "language": track["lang"], "chosen": track["selected"], "file": file })
+        })
+        .collect()
+}
+
 /// Says which file is playing, and whether it has a picture. A song without a cover has none.
 fn announce(app: &AppHandle, mpv: &Mpv) {
     let name = mpv.get("filename").unwrap_or_default();
@@ -189,7 +234,7 @@ fn announce(app: &AppHandle, mpv: &Mpv) {
 #[tauri::command(async)]
 fn ready(app: AppHandle, shared: State<Shared>) {
     let Some(mpv) = shared.engine.get() else { return tell(&app, "broken", Value::Null) };
-    mpv.watch(&["time-pos", "duration", "volume", "speed"], &["pause", "mute", "eof-reached"]);
+    mpv.watch(&["time-pos", "duration", "volume", "speed", "sub-delay", "sub-scale", "sub-pos"], &["pause", "mute", "eof-reached"], &["track-list"]);
     show_list(&app, &shared);
     if shared.failed.load(Ordering::Acquire) {
         tell(&app, "failed", Value::Null);
@@ -223,6 +268,70 @@ fn open_folder(add: bool, window: WebviewWindow, shared: State<Shared>) {
     let picked = window.app_handle().dialog().file().set_parent(&window).blocking_pick_folder();
     if let Some(folder) = picked.and_then(|p| p.into_path().ok()) {
         load(window.app_handle(), &shared, &[folder], add);
+    }
+}
+
+/// Adds a subtitle file to the video that is playing. `names` are the file window's two choices.
+#[tauri::command(async)]
+fn open_subtitle(names: [String; 2], window: WebviewWindow, shared: State<Shared>) {
+    let [subtitles, all_files] = &names;
+    let picked = window.app_handle().dialog().file().set_parent(&window).add_filter(subtitles, SUBS).add_filter(all_files, &["*"]).blocking_pick_files();
+    let files: Vec<PathBuf> = picked.into_iter().flatten().filter_map(|p| p.into_path().ok()).filter(|file| file.is_file()).collect();
+    let (Some(mpv), true) = (shared.engine.get(), shared.playing.lock().unwrap().as_ref().is_some_and(|playing| playing.loaded)) else { return };
+    for file in &files {
+        mpv.command(&["sub-add", &file.to_string_lossy(), "select"]);
+    }
+    if !files.is_empty() {
+        let _ = shared.settings.set("subs", "on");
+    }
+}
+
+/// The letters of old subtitle files that are not UTF-8: found by itself, Arabic or Western.
+const LETTERS: [&str; 3] = ["auto", "cp1256", "cp1252"];
+
+fn is_color(text: &str) -> bool {
+    text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Changes one thing about the subtitles. What is meant for every file is kept in the settings.
+#[tauri::command(async)]
+fn subtitle(what: String, value: String, shared: State<Shared>) {
+    let Some(mpv) = shared.engine.get() else { return };
+    let number = value.parse::<f64>().ok();
+    let keep = |key: &str, value: &str| {
+        let _ = shared.settings.set(key, value);
+    };
+    match (what.as_str(), number) {
+        // "no" turns them off, "auto" lets the engine choose, a number is the track.
+        ("track", _) if value == "no" || value == "auto" || number.is_some() => {
+            mpv.set("sid", &value);
+            keep("subs", if value == "no" { "off" } else { "on" });
+        }
+        ("size", Some(size)) => {
+            let size = format!("{:.2}", size.clamp(0.5, 3.0));
+            mpv.set("sub-scale", &size);
+            keep("sub_size", &size);
+        }
+        // 100 is the bottom of the picture, 0 its top.
+        ("place", Some(place)) => {
+            let place = format!("{:.0}", place.clamp(0.0, 100.0));
+            mpv.set("sub-pos", &place);
+            keep("sub_place", &place);
+        }
+        // Seconds, later or earlier. Only for this file.
+        ("delay", Some(delay)) => {
+            mpv.set("sub-delay", &format!("{:.1}", delay.clamp(-600.0, 600.0)));
+        }
+        ("color", _) if is_color(&value) => {
+            mpv.set("sub-color", &value);
+            keep("sub_color", &value);
+        }
+        ("letters", _) if LETTERS.contains(&value.as_str()) => {
+            mpv.set("sub-codepage", &value);
+            mpv.command(&["sub-reload"]);
+            keep("sub_letters", &value);
+        }
+        _ => {}
     }
 }
 
@@ -442,12 +551,13 @@ fn stage(x: i32, y: i32, width: i32, height: i32, shared: State<Shared>) {
     }
 }
 
-/// What the page may keep in the settings file.
+/// What the page may keep in the settings file, and what else it is told of it.
 const CHOICES: [&str; 3] = ["language", "theme", "list"];
+const TOLD: [&str; 2] = ["sub_color", "sub_letters"];
 
 #[tauri::command]
 fn settings(app: AppHandle, shared: State<Shared>) -> HashMap<&'static str, String> {
-    let mut all: HashMap<_, _> = CHOICES.iter().filter_map(|key| Some((*key, shared.settings.get(key)?))).collect();
+    let mut all: HashMap<_, _> = CHOICES.iter().chain(&TOLD).filter_map(|key| Some((*key, shared.settings.get(key)?))).collect();
     all.insert("version", app.package_info().version.to_string());
     all
 }
@@ -513,6 +623,7 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
                         tell(&app, "failed", Value::Null);
                     }
                 }
+                Event::Changed(name, _) if name == "track-list" => tell(&app, "tracks", tracks(mpv)),
                 Event::Changed(name, value) => {
                     if name == "time-pos" {
                         let now = value.as_f64().unwrap_or(f64::NAN);
@@ -648,12 +759,12 @@ fn close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
 fn main() {
     #[cfg(debug_assertions)]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting, probe
     ]);
     #[cfg(not(debug_assertions))]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history,
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area, past, past_missing, play_past, remove_past, clear_history, open_subtitle, subtitle,
         toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting
     ]);
     app
@@ -671,7 +782,15 @@ fn main() {
             let volume = settings.get("volume").and_then(|v| v.parse::<f64>().ok()).filter(|v| (0.0..=100.0).contains(v));
             let mute = settings.get("mute").filter(|m| m == "yes");
             let again = (list.repeat == "one").then(|| ("loop-file", "inf".to_owned()));
-            let remembered = volume.map(|v| ("volume", v.to_string())).into_iter().chain(mute.map(|m| ("mute", m))).chain(again).collect();
+            // How the subtitles look, as the user left it.
+            let subtitles = [
+                ("sub-scale", settings.get("sub_size").filter(|s| s.parse::<f64>().is_ok_and(|s| (0.5..=3.0).contains(&s)))),
+                ("sub-pos", settings.get("sub_place").filter(|p| p.parse::<f64>().is_ok_and(|p| (0.0..=100.0).contains(&p)))),
+                ("sub-color", settings.get("sub_color").filter(|c| is_color(c))),
+                ("sub-codepage", settings.get("sub_letters").filter(|l| LETTERS.contains(&l.as_str()))),
+            ];
+            let subtitles = subtitles.into_iter().filter_map(|(name, value)| Some((name, value?)));
+            let remembered = volume.map(|v| ("volume", v.to_string())).into_iter().chain(mute.map(|m| ("mute", m))).chain(again).chain(subtitles).collect();
             let folder = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf())).unwrap_or_default();
             let engine = Arc::new(Engine::start(folder.join("libmpv-2.dll"), remembered));
 
@@ -700,7 +819,7 @@ fn main() {
             app.manage(Shared {
                 engine: engine.clone(),
                 stage,
-                settings,
+                settings: Kept { file: settings, turn: Mutex::new(()) },
                 list: Mutex::new(list),
                 history: Mutex::new(History::open(kept_in)),
                 playing: Mutex::new(None),

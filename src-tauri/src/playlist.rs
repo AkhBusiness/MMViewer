@@ -13,6 +13,7 @@ pub const VIDEO: &[&str] = &[
 ];
 pub const AUDIO: &[&str] = &["mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "mka", "aiff", "ape", "ac3", "dts", "amr"];
 pub const LISTS: &[&str] = &["m3u8", "m3u"];
+pub const SUBS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "idx", "sup", "smi"];
 
 /// A folder gives at most this many files, and is searched this many folders deep.
 const MOST: usize = 5000;
@@ -20,6 +21,10 @@ const DEEP: u8 = 6;
 
 fn is_one_of(file: &Path, kinds: &[&str]) -> bool {
     file.extension().and_then(|e| e.to_str()).is_some_and(|e| kinds.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+pub fn is_subtitle(file: &Path) -> bool {
+    file.is_file() && is_one_of(file, SUBS)
 }
 
 fn is_media(file: &Path) -> bool {

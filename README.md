@@ -14,6 +14,7 @@ MMViewer is new. What it can do so far:
 - Playlist: several files or a whole folder, next and previous, repeat and shuffle, drag to change the order, save and open playlists (M3U)
 - When a file ends, the next one in its folder plays by itself
 - Continues every file where you stopped it, and keeps a history of what you played, with search
+- Subtitles: inside the video or from a file (found by itself beside the video, opened, or dropped), with size, height, color and timing. Arabic is shown right, also from old files that are not UTF-8
 - Light and dark theme
 - Remembers its window, volume and language
 
