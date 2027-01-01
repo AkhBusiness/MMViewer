@@ -11,6 +11,8 @@ MMViewer is new. What it can do so far:
 - Keeps one window: the next file you open plays in it
 - Keyboard and mouse: space, arrows, wheel, double-click and a right-click menu. **F1** shows all shortcuts
 - Speed from 0.25× to 4×, one picture at a time, and jumping to a time
+- Playlist: several files or a whole folder, next and previous, repeat and shuffle, drag to change the order, save and open playlists (M3U)
+- When a file ends, the next one in its folder plays by itself
 - Light and dark theme
 - Remembers its window, volume and language
 

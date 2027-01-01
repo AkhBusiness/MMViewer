@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod mpv;
+mod playlist;
 mod stage;
 mod window;
 
 use mpv::{Event, Mpv};
+use playlist::{Playlist, AUDIO, LISTS, VIDEO};
 use pmm_common::settings::Settings;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -13,11 +15,11 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{window::Color, AppHandle, DragDropEvent, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -43,9 +45,23 @@ struct Shared {
     engine: Arc<Engine>,
     stage: Option<Stage>,
     settings: Settings,
+    list: Mutex<Playlist>,
     /// The last file could not be played. Kept for a page that was not listening yet.
     failed: AtomicBool,
+    /// How many files in a row could not be played, and which way the list was going: a file that
+    /// cannot be played is passed over in the same direction.
+    failures: AtomicUsize,
+    backward: AtomicBool,
     full: AtomicBool,
+    /// A test is running: the window stays behind the others and never takes the keyboard.
+    behind: bool,
+    /// How wide the playlist is in the window, in screen dots. 0 while it is closed.
+    list_width: AtomicI32,
+    /// Where something is being dragged: 0 nowhere, 1 over the video, 2 over the playlist.
+    dragging: AtomicU8,
+    /// When a file last came from Windows, and that file if it was opened by itself. Several files
+    /// opened together in Windows arrive one by one, a moment apart.
+    arrival: Mutex<(Instant, Option<PathBuf>)>,
 }
 
 #[derive(Clone, Serialize)]
@@ -64,11 +80,68 @@ fn title(app: &AppHandle, text: &str) {
     }
 }
 
-fn play(shared: &Shared, mpv: &Mpv, file: &Path) {
+fn show_list(app: &AppHandle, shared: &Shared) {
+    tell(app, "list", shared.list.lock().unwrap().state());
+}
+
+/// Plays the file at this place of the list.
+fn start(app: &AppHandle, shared: &Shared, mpv: &Mpv, index: usize) {
+    let file = {
+        let mut list = shared.list.lock().unwrap();
+        let Some(file) = list.files.get(index).cloned() else { return };
+        list.now = Some(index);
+        file
+    };
     shared.failed.store(false, Ordering::Release);
     // The file before may have ended, which leaves the engine paused.
     mpv.set("pause", "no");
     mpv.command(&["loadfile", &file.to_string_lossy()]);
+    show_list(app, shared);
+}
+
+/// Nothing is playing any more.
+fn stop(app: &AppHandle, mpv: &Mpv) {
+    mpv.command(&["stop"]);
+    title(app, "MMViewer");
+    tell(app, "file", Value::Null);
+}
+
+/// The file after or before the one playing. False when there is none.
+fn step(app: &AppHandle, shared: &Shared, mpv: &Mpv, forward: bool) -> bool {
+    shared.backward.store(!forward, Ordering::Release);
+    let beside = shared.list.lock().unwrap().beside(forward);
+    if let Some(index) = beside {
+        start(app, shared, mpv, index);
+    }
+    beside.is_some()
+}
+
+/// Files, folders and playlists that were opened or dropped. They replace the list and start playing,
+/// or are added to its end.
+fn load(app: &AppHandle, shared: &Shared, chosen: &[PathBuf], add: bool) {
+    let Some(mpv) = shared.engine.get() else { return };
+    let (files, first) = playlist::gather(chosen, !add);
+    if files.is_empty() {
+        return;
+    }
+    let begin = {
+        let mut list = shared.list.lock().unwrap();
+        if add && !list.files.is_empty() {
+            let count = list.files.len();
+            list.add(files);
+            // Only when nothing is playing does the first new file start.
+            list.now.is_none().then_some(count)
+        } else {
+            list.replace(files, first);
+            Some(first)
+        }
+    };
+    shared.failures.store(0, Ordering::Release);
+    shared.backward.store(false, Ordering::Release);
+    match begin {
+        Some(index) => start(app, shared, mpv, index),
+        None => show_list(app, shared),
+    }
 }
 
 /// Says which file is playing, and whether it has a picture. A song without a cover has none.
@@ -79,18 +152,12 @@ fn announce(app: &AppHandle, mpv: &Mpv) {
     tell(app, "file", json!(name));
 }
 
-// The setup offers MMViewer for the same files: keep `installer.nsh` in step with these.
-const VIDEO: &[&str] = &[
-    "mp4", "mkv", "webm", "avi", "mov", "wmv", "flv", "m4v", "mpg", "mpeg", "ts", "m2ts", "mts", "3gp", "ogv", "vob", "divx", "asf", "rm",
-    "rmvb", "f4v",
-];
-const AUDIO: &[&str] = &["mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "mka", "aiff", "ape", "ac3", "dts", "amr"];
-
 /// The page is there and listening. It is told everything from the start, also what happened before.
 #[tauri::command(async)]
 fn ready(app: AppHandle, shared: State<Shared>) {
     let Some(mpv) = shared.engine.get() else { return tell(&app, "broken", Value::Null) };
     mpv.watch(&["time-pos", "duration", "volume", "speed"], &["pause", "mute", "eof-reached"]);
+    show_list(&app, &shared);
     if shared.failed.load(Ordering::Acquire) {
         tell(&app, "failed", Value::Null);
     } else if mpv.get("idle-active").as_deref() == Some("no") {
@@ -98,25 +165,134 @@ fn ready(app: AppHandle, shared: State<Shared>) {
     }
 }
 
-/// `names` are what the file window calls its four choices, in the page's language.
+/// `names` are what the file window calls its five choices, in the page's language.
 #[tauri::command(async)]
-fn open(names: [String; 4], window: WebviewWindow, shared: State<Shared>) {
-    let Some(mpv) = shared.engine.get() else { return };
-    let both: Vec<&str> = VIDEO.iter().chain(AUDIO).copied().collect();
-    let [all_media, video, audio, all_files] = &names;
+fn open(names: [String; 5], add: bool, window: WebviewWindow, shared: State<Shared>) {
+    let media: Vec<&str> = VIDEO.iter().chain(AUDIO).copied().collect();
+    let [all_media, video, audio, lists, all_files] = &names;
     let picked = window
         .app_handle()
         .dialog()
         .file()
         .set_parent(&window)
-        .add_filter(all_media, &both)
+        .add_filter(all_media, &media)
         .add_filter(video, VIDEO)
         .add_filter(audio, AUDIO)
+        .add_filter(lists, LISTS)
         .add_filter(all_files, &["*"])
-        .blocking_pick_file();
-    if let Some(file) = picked.and_then(|p| p.into_path().ok()) {
-        play(&shared, mpv, &file);
+        .blocking_pick_files();
+    let files: Vec<PathBuf> = picked.into_iter().flatten().filter_map(|p| p.into_path().ok()).collect();
+    load(window.app_handle(), &shared, &files, add);
+}
+
+#[tauri::command(async)]
+fn open_folder(add: bool, window: WebviewWindow, shared: State<Shared>) {
+    let picked = window.app_handle().dialog().file().set_parent(&window).blocking_pick_folder();
+    if let Some(folder) = picked.and_then(|p| p.into_path().ok()) {
+        load(window.app_handle(), &shared, &[folder], add);
     }
+}
+
+/// False when the playlist could not be written. `name` is what the file window calls the file kind.
+#[tauri::command(async)]
+fn save_list(name: String, window: WebviewWindow, shared: State<Shared>) -> bool {
+    let files = shared.list.lock().unwrap().files.clone();
+    if files.is_empty() {
+        return true;
+    }
+    let picked = window.app_handle().dialog().file().set_parent(&window).add_filter(name, &["m3u8"]).set_file_name("Playlist.m3u8").blocking_save_file();
+    match picked.and_then(|p| p.into_path().ok()) {
+        Some(file) => playlist::write_list(&file, &files).is_ok(),
+        None => true,
+    }
+}
+
+#[tauri::command(async)]
+fn play_item(index: usize, app: AppHandle, shared: State<Shared>) {
+    if let Some(mpv) = shared.engine.get() {
+        shared.failures.store(0, Ordering::Release);
+        shared.backward.store(false, Ordering::Release);
+        start(&app, &shared, mpv, index);
+    }
+}
+
+#[tauri::command(async)]
+fn next(app: AppHandle, shared: State<Shared>) {
+    if let Some(mpv) = shared.engine.get() {
+        step(&app, &shared, mpv, true);
+    }
+}
+
+/// Back to the start of this file first. From there, or right after the start, to the file before.
+#[tauri::command(async)]
+fn previous(app: AppHandle, shared: State<Shared>) {
+    let Some(mpv) = shared.engine.get() else { return };
+    let far_in = mpv.get("time-pos").and_then(|t| t.parse::<f64>().ok()).is_some_and(|t| t > 3.0);
+    if far_in || !step(&app, &shared, mpv, false) {
+        mpv.command(&["seek", "0", "absolute"]);
+    }
+}
+
+#[tauri::command(async)]
+fn remove_item(index: usize, app: AppHandle, shared: State<Shared>) {
+    let Some(mpv) = shared.engine.get() else { return };
+    let (was_playing, count) = {
+        let mut list = shared.list.lock().unwrap();
+        (list.remove(index), list.files.len())
+    };
+    // The file that took its place plays on. After the last one there is nothing to play.
+    match (was_playing, index < count) {
+        (true, true) => start(&app, &shared, mpv, index),
+        (true, false) => stop(&app, mpv),
+        _ => {}
+    }
+    show_list(&app, &shared);
+}
+
+#[tauri::command(async)]
+fn move_item(from: usize, to: usize, app: AppHandle, shared: State<Shared>) {
+    shared.list.lock().unwrap().shift(from, to);
+    show_list(&app, &shared);
+}
+
+#[tauri::command(async)]
+fn clear_list(app: AppHandle, shared: State<Shared>) {
+    shared.list.lock().unwrap().replace(Vec::new(), 0);
+    if let Some(mpv) = shared.engine.get() {
+        stop(&app, mpv);
+    }
+    show_list(&app, &shared);
+}
+
+/// "off", "all" (the whole list again) or "one" (the same file again).
+#[tauri::command(async)]
+fn set_repeat(mode: String, app: AppHandle, shared: State<Shared>) {
+    if !["off", "all", "one"].contains(&mode.as_str()) {
+        return;
+    }
+    if let Some(mpv) = shared.engine.get() {
+        mpv.set("loop-file", if mode == "one" { "inf" } else { "no" });
+    }
+    let _ = shared.settings.set("repeat", &mode);
+    shared.list.lock().unwrap().repeat = mode;
+    show_list(&app, &shared);
+}
+
+#[tauri::command(async)]
+fn set_shuffle(on: bool, app: AppHandle, shared: State<Shared>) {
+    {
+        let mut list = shared.list.lock().unwrap();
+        list.shuffle = on;
+        list.mix();
+    }
+    let _ = shared.settings.set("shuffle", if on { "on" } else { "off" });
+    show_list(&app, &shared);
+}
+
+/// How wide the playlist is, so that a drop knows whether it landed on it.
+#[tauri::command]
+fn list_area(width: i32, shared: State<Shared>) {
+    shared.list_width.store(width, Ordering::Release);
 }
 
 #[tauri::command(async)]
@@ -147,7 +323,7 @@ fn jump(by: f64, shared: State<Shared>) {
 
 /// One picture forward or back. The file stays paused there.
 #[tauri::command(async)]
-fn step(forward: bool, shared: State<Shared>) {
+fn frame(forward: bool, shared: State<Shared>) {
     if let Some(mpv) = shared.engine.get() {
         mpv.command(&[if forward { "frame-step" } else { "frame-back-step" }]);
     }
@@ -192,7 +368,7 @@ fn stage(x: i32, y: i32, width: i32, height: i32, shared: State<Shared>) {
 }
 
 /// What the page may keep in the settings file.
-const CHOICES: [&str; 2] = ["language", "theme"];
+const CHOICES: [&str; 3] = ["language", "theme", "list"];
 
 #[tauri::command]
 fn settings(app: AppHandle, shared: State<Shared>) -> HashMap<&'static str, String> {
@@ -223,6 +399,7 @@ fn probe(name: String, shared: State<Shared>) -> Option<String> {
 fn listen(app: AppHandle, engine: Arc<Engine>) {
     thread::spawn(move || {
         let Some(mpv) = engine.get() else { return };
+        let shared = app.state::<Shared>();
         // The time changes with every picture. While playing, the page hears of it ten times a second.
         // While paused it hears of every change, or a step of one picture would not show.
         let mut shown = f64::NAN;
@@ -231,11 +408,20 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
             match mpv.wait() {
                 // Only closing the window closes the engine.
                 Event::Closed => return app.exit(0),
-                Event::Loaded => announce(&app, mpv),
+                Event::Loaded => {
+                    shared.failures.store(0, Ordering::Release);
+                    announce(&app, mpv);
+                }
                 Event::Failed => {
-                    app.state::<Shared>().failed.store(true, Ordering::Release);
-                    title(&app, "MMViewer");
-                    tell(&app, "failed", Value::Null);
+                    // A file that is gone or broken is passed over, as long as the list has others.
+                    let failures = shared.failures.fetch_add(1, Ordering::AcqRel) + 1;
+                    let count = shared.list.lock().unwrap().files.len();
+                    let forward = !shared.backward.load(Ordering::Acquire);
+                    if failures >= count || !step(&app, &shared, mpv, forward) {
+                        shared.failed.store(true, Ordering::Release);
+                        title(&app, "MMViewer");
+                        tell(&app, "failed", Value::Null);
+                    }
                 }
                 Event::Changed(name, value) => {
                     if name == "time-pos" {
@@ -252,7 +438,12 @@ fn listen(app: AppHandle, engine: Arc<Engine>) {
                             tell(&app, "time-pos", json!(now));
                         }
                     }
+                    let ended = name == "eof-reached" && value == json!(true);
                     tell(&app, &name, value);
+                    // The next file of the list plays by itself.
+                    if ended {
+                        step(&app, &shared, mpv, true);
+                    }
                 }
                 Event::Other => {}
             }
@@ -265,16 +456,51 @@ fn file_in(words: &[String], folder: &Path) -> Option<PathBuf> {
     words.get(1).map(|word| folder.join(word)).filter(|file| file.is_file())
 }
 
+/// A file that Windows opened with MMViewer. Opened by itself it replaces the list. Several opened
+/// together arrive one by one within a moment, and become a list of just those.
+fn arrived(app: &AppHandle, shared: &Shared, file: PathBuf) {
+    let before = {
+        let mut arrival = shared.arrival.lock().unwrap();
+        let together = arrival.0.elapsed() < Duration::from_millis(1500);
+        let first = std::mem::replace(&mut *arrival, (Instant::now(), (!together).then(|| file.clone()))).1;
+        together.then_some(first)
+    };
+    match before {
+        None => load(app, shared, &[file], false),
+        Some(None) => load(app, shared, &[file], true),
+        // The first one brought its whole folder along. Now only the files that were opened stay.
+        Some(Some(first)) => {
+            shared.list.lock().unwrap().replace(vec![first, file], 0);
+            show_list(app, shared);
+        }
+    }
+}
+
 /// A second MMViewer was started. Its file plays in this one, which comes to the front.
 fn started_again(app: &AppHandle, words: Vec<String>, folder: String) {
-    if let Some(window) = app.get_webview_window("main") {
+    let Some(shared) = app.try_state::<Shared>() else { return };
+    if let Some(window) = app.get_webview_window("main").filter(|_| !shared.behind) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-    let (Some(file), Some(shared)) = (file_in(&words, Path::new(&folder)), app.try_state::<Shared>()) else { return };
-    if let Some(mpv) = shared.engine.get() {
-        play(&shared, mpv, &file);
+    if let Some(file) = file_in(&words, Path::new(&folder)) {
+        arrived(app, &shared, file);
     }
+}
+
+/// Shows on the page where a drop would land: on the playlist it adds, anywhere else it plays.
+fn dragging(window: &tauri::Window, x: Option<f64>) -> bool {
+    let shared = window.state::<Shared>();
+    let on_list = x.is_some_and(|x| (x as i32) < shared.list_width.load(Ordering::Acquire));
+    let area = match (x, on_list) {
+        (None, _) => 0,
+        (_, false) => 1,
+        (_, true) => 2,
+    };
+    if shared.dragging.swap(area, Ordering::AcqRel) != area {
+        tell(window.app_handle(), "dropping", [json!(false), json!("video"), json!("list")][area as usize].clone());
+    }
+    on_list
 }
 
 /// Keeps what the next start begins with, then closes the engine. The app ends when the engine has closed.
@@ -311,21 +537,29 @@ fn close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
 fn main() {
     #[cfg(debug_assertions)]
     let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        ready, open, toggle_play, seek, jump, step, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting, probe
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area,
+        toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting, probe
     ]);
     #[cfg(not(debug_assertions))]
-    let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![ready, open, toggle_play, seek, jump, step, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting]);
+    let app = tauri::Builder::default().invoke_handler(tauri::generate_handler![
+        ready, open, open_folder, save_list, play_item, next, previous, remove_item, move_item, clear_list, set_repeat, set_shuffle, list_area,
+        toggle_play, seek, jump, frame, speed, volume, toggle_mute, fullscreen, stage, settings, set_setting
+    ]);
     app
         // First, so that a second MMViewer ends before it starts anything else.
         .plugin(tauri_plugin_single_instance::init(started_again))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            // A copy made for testing keeps its settings apart from the installed app's.
-            let settings = Settings::new(if app.config().identifier.ends_with(".test") { "MMViewer-Test" } else { "MMViewer" });
+            // Tests run while the owner uses the PC, so they ask for a window that stays out of the way.
+            let behind = std::env::var_os("MMVIEWER_TEST").is_some_and(|how| how == "behind");
+            // A test, and a copy made for testing, keep their settings apart from the installed app's.
+            let testing = behind || app.config().identifier.ends_with(".test");
+            let settings = Settings::new(if testing { "MMViewer-Test" } else { "MMViewer" });
+            let list = Playlist::new(settings.get("repeat"), settings.get("shuffle").is_some_and(|s| s == "on"));
             let volume = settings.get("volume").and_then(|v| v.parse::<f64>().ok()).filter(|v| (0.0..=100.0).contains(v));
             let mute = settings.get("mute").filter(|m| m == "yes");
-            let remembered = volume.map(|v| ("volume", v.to_string())).into_iter().chain(mute.map(|m| ("mute", m))).collect();
+            let again = (list.repeat == "one").then(|| ("loop-file", "inf".to_owned()));
+            let remembered = volume.map(|v| ("volume", v.to_string())).into_iter().chain(mute.map(|m| ("mute", m))).chain(again).collect();
             let folder = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf())).unwrap_or_default();
             let engine = Arc::new(Engine::start(folder.join("libmpv-2.dll"), remembered));
 
@@ -336,36 +570,55 @@ fn main() {
                 .browser_accelerator_keys(false)
                 .theme(window::theme(settings.get("theme").as_deref()))
                 .visible(false)
+                .focused(!behind)
                 .build()?;
             if let Some(place) = settings.get("window") {
-                window::set_place(window.hwnd()?.0, &place);
+                window::set_place(window.hwnd()?.0, &place, !behind);
             }
-            window.show()?;
+            if behind {
+                window::show_behind(window.hwnd()?.0);
+            } else {
+                window.show()?;
+            }
 
             let stage = Stage::new(window.hwnd()?.0);
             if let (Some(stage), Some(mpv)) = (&stage, engine.get()) {
                 mpv.set("wid", &stage.id());
             }
-            app.manage(Shared { engine: engine.clone(), stage, settings, failed: AtomicBool::new(false), full: AtomicBool::new(false) });
-            listen(app.handle().clone(), engine.clone());
+            app.manage(Shared {
+                engine: engine.clone(),
+                stage,
+                settings,
+                list: Mutex::new(list),
+                failed: AtomicBool::new(false),
+                failures: AtomicUsize::new(0),
+                backward: AtomicBool::new(false),
+                full: AtomicBool::new(false),
+                behind,
+                list_width: AtomicI32::new(0),
+                dragging: AtomicU8::new(0),
+                arrival: Mutex::new((Instant::now() - Duration::from_secs(60), None)),
+            });
+            listen(app.handle().clone(), engine);
             // The file starts loading before the page is there.
             let words: Vec<String> = std::env::args().collect();
-            if let (Some(file), Some(mpv)) = (file_in(&words, &std::env::current_dir().unwrap_or_default()), engine.get()) {
-                play(&app.state::<Shared>(), mpv, &file);
+            if let Some(file) = file_in(&words, &std::env::current_dir().unwrap_or_default()) {
+                arrived(app.handle(), &app.state::<Shared>(), file);
             }
             Ok(())
         })
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => close(window, api),
-            WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => tell(window.app_handle(), "dropping", json!(true)),
-            WindowEvent::DragDrop(DragDropEvent::Leave) => tell(window.app_handle(), "dropping", json!(false)),
-            // Only the first file for now.
-            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
-                tell(window.app_handle(), "dropping", json!(false));
-                let shared = window.state::<Shared>();
-                if let (Some(file), Some(mpv)) = (paths.iter().find(|file| file.is_file()), shared.engine.get()) {
-                    play(&shared, mpv, file);
-                }
+            WindowEvent::DragDrop(DragDropEvent::Enter { position, .. } | DragDropEvent::Over { position }) => {
+                dragging(window, Some(position.x));
+            }
+            WindowEvent::DragDrop(DragDropEvent::Leave) => {
+                dragging(window, None);
+            }
+            WindowEvent::DragDrop(DragDropEvent::Drop { paths, position }) => {
+                let on_list = dragging(window, Some(position.x));
+                dragging(window, None);
+                load(window.app_handle(), &window.state::<Shared>(), paths, on_list);
             }
             _ => {}
         })

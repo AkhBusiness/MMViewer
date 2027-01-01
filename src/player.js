@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id)
-const stage = $('stage'), seek = $('seek'), time = $('time'), volume = $('volume'), menu = $('menu')
+const stage = $('stage'), seek = $('seek'), time = $('time'), volume = $('volume'), menu = $('menu'), side = $('side')
 const playBtn = $('playBtn'), muteBtn = $('muteBtn'), fullBtn = $('fullBtn'), speedBtn = $('speedBtn')
 
 const ICONS = {
@@ -8,8 +8,11 @@ const ICONS = {
   sound: 'M4 9.5h3.5L12 5.5v13l-4.5-4H4zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11',
   muted: 'M4 9.5h3.5L12 5.5v13l-4.5-4H4zM16 9.5l5 5M21 9.5l-5 5',
   full: 'M4 9V4.5h4.5M15.5 4.5H20V9M20 15v4.5h-4.5M8.5 19.5H4V15',
-  small: 'M8.5 4.5V9H4M20 9h-4.5V4.5M15.5 19.5V15H20M4 15h4.5v4.5'
+  small: 'M8.5 4.5V9H4M20 9h-4.5V4.5M15.5 19.5V15H20M4 15h4.5v4.5',
+  repeat: 'M6 9V8a2 2 0 0 1 2-2h10M15.5 3.5 18 6l-2.5 2.5M18 15v1a2 2 0 0 1-2 2H6M8.5 20.5 6 18l2.5-2.5',
+  repeatOne: 'M6 9V8a2 2 0 0 1 2-2h10M15.5 3.5 18 6l-2.5 2.5M18 15v1a2 2 0 0 1-2 2H6M8.5 20.5 6 18l2.5-2.5M11 10.6l1.5-.8v4.6'
 }
+const REPEATS = { off: 'Repeat: off', all: 'Repeat: the whole list', one: 'Repeat: this file' }
 const THEMES = [['Same as Windows', 'system'], ['Light', 'light'], ['Dark', 'dark']]
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4]
 
@@ -19,6 +22,9 @@ let dragging = false
 let full = false
 let problem = null // kept in English, so that it can be shown again in the other language
 let theme = 'system'
+// The playlist as the app last told it, and the row the user clicked.
+let list = { names: [], now: null, repeat: 'off', shuffle: false }
+let picked = null
 
 function clock(seconds) {
   const s = Math.max(0, Math.floor(seconds || 0))
@@ -45,7 +51,7 @@ function show() {
   $('songName').textContent = now.file ?? ''
   $('message').textContent = problem ? t(problem) : ''
   $('message').hidden = !problem
-  playBtn.disabled = seek.disabled = !playing()
+  playBtn.disabled = seek.disabled = $('prevBtn').disabled = $('nextBtn').disabled = !playing()
   const stopped = !playing() || now.pause || now['eof-reached']
   button(playBtn, stopped ? 'play' : 'pause', stopped ? 'Play' : 'Pause')
   const silent = now.mute || now.volume === 0
@@ -56,6 +62,18 @@ function show() {
   tip(seek, 'Place in the file')
   tip(volume, 'Volume')
   tip(speedBtn, 'Speed')
+  tip($('prevBtn'), 'Previous')
+  tip($('nextBtn'), 'Next')
+  tip($('listBtn'), 'Playlist')
+  $('listBtn').setAttribute('aria-pressed', String(!side.hidden))
+  tip($('addBtn'), 'Add files')
+  tip($('addFolderBtn'), 'Add a folder')
+  tip($('shuffleBtn'), list.shuffle ? 'Shuffle: on' : 'Shuffle: off')
+  $('shuffleBtn').setAttribute('aria-pressed', String(list.shuffle))
+  button($('repeatBtn'), list.repeat === 'one' ? 'repeatOne' : 'repeat', REPEATS[list.repeat])
+  $('repeatBtn').setAttribute('aria-pressed', String(list.repeat !== 'off'))
+  tip($('saveBtn'), 'Save the playlist')
+  tip($('clearBtn'), 'Clear the playlist')
   speedBtn.textContent = times(now.speed)
   seek.max = now.duration || 0
   if (!dragging) seek.value = now['time-pos'] || 0
@@ -64,7 +82,14 @@ function show() {
 }
 
 function changed(name, value) {
-  if (name === 'dropping') return document.body.classList.toggle('dropping', value)
+  if (name === 'dropping') {
+    document.body.classList.toggle('drop-video', value === 'video')
+    return document.body.classList.toggle('drop-list', value === 'list')
+  }
+  if (name === 'list') {
+    list = value
+    return showList()
+  }
   if (name === 'file') {
     problem = null
   } else if (name === 'failed' || name === 'broken') {
@@ -88,7 +113,8 @@ function note(text) {
   fading = setTimeout(() => { $('note').hidden = true }, 1200)
 }
 
-const openFile = () => api.open(['Video and audio', 'Video', 'Audio', 'All files'].map(t))
+const KINDS = ['Video and audio', 'Video', 'Audio', 'Playlists', 'All files']
+const openFile = () => api.open(KINDS.map(t), false)
 const togglePlay = () => playing() && api.togglePlay()
 
 function toggleMute() {
@@ -127,6 +153,7 @@ function setFull(on) {
   full = on
   document.body.classList.toggle('full', on)
   api.fullscreen(on)
+  reportSide()
   wake()
   show()
 }
@@ -182,6 +209,90 @@ function place() {
 new ResizeObserver(place).observe(stage)
 addEventListener('resize', place)
 
+// ---- Playlist ----
+
+const rows = () => [...$('items').children]
+const rowOf = (el) => rows().indexOf(el?.closest?.('#items li'))
+
+function markRows() {
+  rows().forEach((li, i) => {
+    li.classList.toggle('playing', i === list.now)
+    li.classList.toggle('picked', i === picked)
+    li.classList.toggle('target', Boolean(pull?.moved) && i === pull.to && pull.to !== pull.from)
+    li.classList.toggle('below', Boolean(pull) && pull.to > pull.from)
+  })
+}
+
+let shownNow = null
+function showList() {
+  if (picked !== null && picked >= list.names.length) picked = null
+  $('items').replaceChildren(...list.names.map((text) => Object.assign(document.createElement('li'), { textContent: text, title: text, dir: 'auto' })))
+  markRows()
+  if (list.now !== shownNow) rows()[list.now]?.scrollIntoView({ block: 'nearest' })
+  shownNow = list.now
+  show()
+}
+
+// Tells the app how wide the playlist is, so that it knows where a drop lands.
+function reportSide() {
+  api.listArea(Math.round(side.getBoundingClientRect().width * devicePixelRatio))
+}
+function setList(open, keep = true) {
+  side.hidden = !open
+  if (keep) api.setSetting('list', open ? 'open' : 'closed')
+  reportSide()
+  show()
+}
+
+$('listBtn').onclick = () => setList(side.hidden)
+$('prevBtn').onclick = () => api.previous()
+$('nextBtn').onclick = () => api.next()
+$('addBtn').onclick = () => api.open(KINDS.map(t), true)
+$('addFolderBtn').onclick = () => api.openFolder(true)
+$('shuffleBtn').onclick = () => api.setShuffle(!list.shuffle)
+$('repeatBtn').onclick = () => api.setRepeat({ off: 'all', all: 'one', one: 'off' }[list.repeat])
+$('saveBtn').onclick = async () => (await api.saveList(t('Playlist'))) === false && note(t('The playlist could not be saved.'))
+$('clearBtn').onclick = () => api.clearList()
+
+// A click picks a row, a double-click plays it, and dragging moves it to another place.
+let pull = null
+$('items').addEventListener('mousedown', (e) => {
+  const from = rowOf(e.target)
+  if (from < 0) return
+  picked = from
+  if (e.button === 0) pull = { from, to: from, y: e.clientY, moved: false }
+  markRows()
+})
+addEventListener('mousemove', (e) => {
+  if (!pull || (!pull.moved && Math.abs(e.clientY - pull.y) < 6)) return
+  pull.moved = true
+  const over = rowOf(document.elementFromPoint(e.clientX, e.clientY))
+  if (over >= 0) pull.to = over
+  markRows()
+})
+addEventListener('mouseup', () => {
+  if (pull?.moved && pull.to !== pull.from) {
+    picked = pull.to
+    api.moveItem(pull.from, pull.to)
+  }
+  pull = null
+  markRows()
+})
+$('items').addEventListener('dblclick', (e) => rowOf(e.target) >= 0 && api.playItem(rowOf(e.target)))
+
+function move(index, by) {
+  picked = index + by
+  api.moveItem(index, index + by)
+}
+function rowMenu(index, x, y) {
+  openMenu([
+    [t('Play'), '', () => api.playItem(index)],
+    [t('Remove'), 'Delete', () => api.removeItem(index)],
+    [t('Move up'), '', () => move(index, -1), index === 0 ? 'off' : ''],
+    [t('Move down'), '', () => move(index, 1), index === list.names.length - 1 ? 'off' : '']
+  ], x, y)
+}
+
 // ---- Menus ----
 
 // Items are [text, key, action, off or chosen]. Null draws a line.
@@ -219,11 +330,17 @@ function mainMenu(x, y) {
   const stopped = !playing() || now.pause || now['eof-reached']
   openMenu([
     [t('Open a file'), 'Ctrl+O', openFile],
+    [t('Open a folder'), '', () => api.openFolder(false)],
+    null,
     [t(stopped ? 'Play' : 'Pause'), t('Space'), togglePlay, off],
+    [t('Next'), 'PageDown', () => api.next(), off],
+    [t('Previous'), 'PageUp', () => api.previous(), off],
     [`${t('Speed')}: ${times(now.speed)}`, language === 'ar' ? '‹' : '›', () => speedMenu(x, y)],
     [t('Jump to a time'), 'Ctrl+G', askTime, off],
+    null,
     [t(now.mute ? 'Sound on' : 'Sound off'), 'M', toggleMute],
     [t(full ? 'Leave full screen' : 'Full screen'), 'F', () => setFull(!full)],
+    [t('Playlist'), 'L', () => setList(side.hidden), full ? 'off' : ''],
     null,
     [t('Shortcuts'), 'F1', showKeys],
     [t('Settings'), '', () => $('settings').showModal()]
@@ -236,14 +353,15 @@ speedBtn.onclick = () => {
 }
 addEventListener('contextmenu', (e) => {
   e.preventDefault()
-  if (!e.target.closest('dialog')) mainMenu(e.clientX, e.clientY)
+  if (e.target.closest('dialog')) return
+  rowOf(e.target) >= 0 ? rowMenu(rowOf(e.target), e.clientX, e.clientY) : mainMenu(e.clientX, e.clientY)
 })
 addEventListener('mousedown', (e) => {
   if (!e.target.closest('#menu, #speedBtn')) closeMenu()
 })
 addEventListener('blur', closeMenu)
 // A click on a button of the bar leaves the keys with the player, not with that button.
-$('bar').addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault())
+for (const bar of [$('bar'), $('sideBar')]) bar.addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault())
 
 // ---- Jump to a time ----
 
@@ -292,11 +410,17 @@ const KEYS = {
   Period: [() => playing() && api.step(true)],
   Comma: [() => playing() && api.step(false)],
   F1: [showKeys],
+  PageDown: [() => playing() && api.next()],
+  KeyN: [() => playing() && api.next()],
+  PageUp: [() => playing() && api.previous()],
+  KeyP: [() => playing() && api.previous()],
+  KeyL: [() => !full && setList(side.hidden)],
+  Delete: [() => picked !== null && !side.hidden && api.removeItem(picked)],
   KeyG: [null, askTime],
   KeyO: [null, openFile]
 }
 // Holding these down does nothing more.
-const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO']
+const ONCE = ['Space', 'KeyM', 'KeyF', 'Backspace', 'F1', 'KeyG', 'KeyO', 'PageDown', 'PageUp', 'KeyN', 'KeyP', 'KeyL', 'Delete']
 
 addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]') || e.altKey || e.metaKey) return
@@ -319,7 +443,7 @@ stage.addEventListener('dblclick', (e) => {
 // One notch of the wheel is 100. A touchpad sends many small parts, which are added up.
 let turned = 0
 addEventListener('wheel', (e) => {
-  if (e.target.closest('dialog, #menu') || e.ctrlKey) return
+  if (e.target.closest('dialog, #menu, #side') || e.ctrlKey) return
   turned += e.deltaY
   const notches = Math.trunc(turned / 100)
   if (!notches) return
@@ -340,6 +464,10 @@ const SHORTCUTS = [
   [['Backspace'], 'Normal speed'],
   [['.', ','], 'One picture forward or back'],
   [['Ctrl', 'G'], 'Jump to a time'],
+  [['PageDown', '~or', 'N'], 'Next file'],
+  [['PageUp', '~or', 'P'], 'Previous file'],
+  [['L'], 'Playlist'],
+  [['Delete'], 'Remove from the playlist'],
   [['F', '~or', 'Double-click'], 'Full screen'],
   [['Esc'], 'Leave full screen, close a menu'],
   [['Ctrl', 'O'], 'Open a file'],
@@ -347,8 +475,9 @@ const SHORTCUTS = [
   [['F1'], 'This list']
 ]
 
+// In two halves side by side, so that the whole list is seen at once.
 function showKeys() {
-  $('keyList').replaceChildren(...SHORTCUTS.map(([keys, what]) => {
+  const lines = SHORTCUTS.map(([keys, what]) => {
     const row = document.createElement('tr')
     const combo = Object.assign(document.createElement('span'), { className: 'combo' })
     for (const key of keys) {
@@ -357,6 +486,12 @@ function showKeys() {
     row.append(document.createElement('td'), Object.assign(document.createElement('td'), { textContent: t(what) }))
     row.firstChild.append(combo)
     return row
+  })
+  const half = Math.ceil(lines.length / 2)
+  $('keyList').replaceChildren(...[lines.slice(0, half), lines.slice(half)].map((part) => {
+    const table = document.createElement('table')
+    table.append(...part)
+    return table
   }))
   if (!$('keys').open) $('keys').showModal()
 }
@@ -406,6 +541,7 @@ async function begin() {
   $('version').textContent = kept.version ?? ''
   setLanguage(kept.language === 'ar' ? 'ar' : 'en')
   if (kept.language !== 'ar' && kept.language !== 'en') $('welcome').showModal()
+  if (kept.list === 'open') setList(true, false)
   await api.onChange(changed)
   api.ready()
 }

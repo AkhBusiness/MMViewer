@@ -5,12 +5,14 @@
 /* The video is drawn behind the page, so the page is see-through where the video goes. */
 html, body { background: transparent; }
 body { overflow: hidden; user-select: none; }
-#stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; color: #e8eeec; }
+/* The playlist is at the left in both languages. */
+#main { flex: 1; min-height: 0; display: flex; direction: ltr; }
+#stage { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; color: #e8eeec; }
 .middle { display: flex; flex-direction: column; align-items: center; gap: 16px; max-width: 80%; text-align: center; }
 #hint { color: #9aaba7; font-size: 13px; }
 #message { color: #ff9b87; }
 #songName { font-size: 17px; overflow-wrap: anywhere; }
-body.dropping #stage { outline: 3px dashed #59D7FF; outline-offset: -10px; }
+body.drop-video #stage, body.drop-list #side { outline: 3px dashed #59D7FF; outline-offset: -10px; }
 
 /* The bar is the same in both languages: filled from the left, and time runs to the right. */
 #bar { direction: ltr; padding: 6px 12px 10px; background: var(--panel); border-top: 1px solid var(--line); }
@@ -28,6 +30,7 @@ body.dropping #stage { outline: 3px dashed #59D7FF; outline-offset: -10px; }
 
 /* Full screen: the video fills everything, and the bar lies over it while the mouse moves. */
 body.full #stage { position: fixed; inset: 0; }
+body.full #side { display: none; }
 body.full #bar { position: fixed; inset: auto 0 0 0; border-top: 0; background: color-mix(in srgb, var(--panel) 88%, transparent); transition: opacity .2s; }
 body.full.idle #bar { opacity: 0; pointer-events: none; }
 body.full.idle { cursor: none; }
@@ -47,7 +50,7 @@ dialog h2 { margin-bottom: 16px; }
 #stage { position: relative; }
 #note { position: absolute; top: 16px; left: 16px; padding: 6px 12px; border-radius: 6px; background: rgb(9 13 21 / .8); color: #fff; font-size: 15px; font-variant-numeric: tabular-nums; pointer-events: none; }
 
-#menu { position: fixed; z-index: 10; min-width: 220px; padding: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 24px rgb(0 0 0 / .35); }
+#menu { position: fixed; z-index: 10; min-width: 220px; max-height: calc(100vh - 8px); overflow-y: auto; padding: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 24px rgb(0 0 0 / .35); }
 #menu button { display: flex; justify-content: space-between; gap: 24px; width: 100%; height: 34px; padding: 0 10px; border: 0; background: none; font-size: 14px; text-align: start; }
 #menu button:hover:not(:disabled), #menu button:focus-visible { background: var(--bg); }
 #menu button span:last-child { color: var(--muted); direction: ltr; }
@@ -55,10 +58,28 @@ dialog h2 { margin-bottom: 16px; }
 #menu hr { margin: 6px 0; border: 0; border-top: 1px solid var(--line); }
 
 #jumpHint { margin-top: 6px; font-size: 13px; min-height: 20px; }
-#keys { width: min(520px, 94vw); max-height: 96vh; padding: 18px 24px; }
+#keys { width: min(860px, 96vw); max-height: 96vh; padding: 18px 24px; }
 #keys h2 { margin-bottom: 8px; }
-#keyList { width: 100%; margin-bottom: 8px; border-collapse: collapse; font-size: 13px; }
+#keyList { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 32px; margin-bottom: 8px; }
+#keyList table { flex: 1 1 340px; border-collapse: collapse; font-size: 13px; }
 #keyList td { padding: 3px 0; vertical-align: middle; }
 #keyList td:first-child { width: 46%; padding-inline-end: 12px; }
 #keyList .combo { display: inline-block; direction: ltr; }
 kbd { display: inline-block; min-width: 24px; padding: 0 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); font: inherit; font-size: 13px; text-align: center; }
+
+.icon[aria-pressed="true"] { color: var(--accent); background: var(--bg); }
+.skip svg { fill: currentColor; }
+
+#side { flex: none; width: 280px; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); }
+#sideBar { gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+#items { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 4px 0; list-style: none; }
+#items:empty { display: none; }
+#items li { padding: 6px 12px 6px 30px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; cursor: default; position: relative; }
+#items li:hover { background: var(--bg); }
+#items li.picked { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+#items li.playing { color: var(--accent); font-weight: 600; }
+#items li.playing::before { content: ""; position: absolute; left: 12px; top: 50%; translate: 0 -50%; border: solid transparent; border-width: 5px 0 5px 8px; border-left-color: currentColor; }
+#items li.target { box-shadow: inset 0 2px 0 var(--accent); }
+#items li.target.below { box-shadow: inset 0 -2px 0 var(--accent); }
+#empty { flex: 1; display: grid; place-items: center; padding: 16px; color: var(--muted); font-size: 13px; text-align: center; }
+#items:not(:empty) + #empty { display: none; }

@@ -23,7 +23,7 @@
   DeleteRegValue HKCU "Software\Classes\.${EXT}\OpenWithProgids" "${CLASS}"
 !macroend
 
-; The same files as VIDEO and AUDIO in src\main.rs: keep them in step.
+; The same files as VIDEO, AUDIO and LISTS in src\playlist.rs: keep them in step.
 !macro MMV_EVERY_TYPE DO
   !insertmacro ${DO} "mp4" "MMViewer.Video"
   !insertmacro ${DO} "mkv" "MMViewer.Video"
@@ -60,6 +60,8 @@
   !insertmacro ${DO} "ac3" "MMViewer.Audio"
   !insertmacro ${DO} "dts" "MMViewer.Audio"
   !insertmacro ${DO} "amr" "MMViewer.Audio"
+  !insertmacro ${DO} "m3u8" "MMViewer.Playlist"
+  !insertmacro ${DO} "m3u" "MMViewer.Playlist"
 !macroend
 
 ; Tells Windows that the list of programs for files has changed.
@@ -74,6 +76,7 @@
 !macro NSIS_HOOK_POSTINSTALL
   !insertmacro MMV_CLASS "MMViewer.Video" "Video file"
   !insertmacro MMV_CLASS "MMViewer.Audio" "Audio file"
+  !insertmacro MMV_CLASS "MMViewer.Playlist" "Playlist"
   WriteRegStr HKCU "${MMV_APP}" "FriendlyAppName" "${PRODUCTNAME}"
   WriteRegStr HKCU "${MMV_APP}\shell\open\command" "" '${MMV_OPEN}'
   WriteRegStr HKCU "${MMV_ABOUT}" "ApplicationName" "${PRODUCTNAME}"
@@ -89,6 +92,7 @@
     !insertmacro MMV_EVERY_TYPE MMV_TAKE_BACK
     DeleteRegKey HKCU "Software\Classes\MMViewer.Video"
     DeleteRegKey HKCU "Software\Classes\MMViewer.Audio"
+    DeleteRegKey HKCU "Software\Classes\MMViewer.Playlist"
     DeleteRegKey HKCU "${MMV_APP}"
     DeleteRegKey HKCU "Software\${PRODUCTNAME}"
     DeleteRegValue HKCU "Software\RegisteredApplications" "${PRODUCTNAME}"

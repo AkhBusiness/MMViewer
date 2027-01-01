@@ -35,6 +35,10 @@ struct Placement {
 extern "system" {
     fn GetWindowPlacement(window: *mut c_void, placement: *mut Placement) -> i32;
     fn SetWindowPlacement(window: *mut c_void, placement: *const Placement) -> i32;
+    fn ShowWindow(window: *mut c_void, how: i32) -> i32;
+    fn SetWindowPos(window: *mut c_void, after: *mut c_void, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
+    fn GetWindowLongPtrW(window: *mut c_void, which: i32) -> isize;
+    fn SetWindowLongPtrW(window: *mut c_void, which: i32, value: isize) -> isize;
 }
 
 const HIDDEN: u32 = 0;
@@ -46,12 +50,30 @@ fn empty() -> Placement {
 }
 
 /// Puts a window that is not shown yet where it was the last time. Windows itself moves it back into
-/// view when the screen it was on is gone.
-pub fn set_place(window: *mut c_void, text: &str) {
+/// view when the screen it was on is gone. Maximizing shows the window and brings it to the front,
+/// so a test leaves that out.
+pub fn set_place(window: *mut c_void, text: &str, may_maximize: bool) {
     let Some((normal, maximized)) = read_place(text) else { return };
-    let placement = Placement { show: if maximized { MAXIMIZED } else { HIDDEN }, normal, ..empty() };
+    let placement = Placement { show: if maximized && may_maximize { MAXIMIZED } else { HIDDEN }, normal, ..empty() };
     // SAFETY: the window was just made, and `length` is the size of the struct.
     unsafe { SetWindowPlacement(window, &placement) };
+}
+
+/// Shows the window behind all others, and without taking the keyboard. For tests, which run while
+/// the owner is using the PC.
+pub fn show_behind(window: *mut c_void) {
+    const WITHOUT_FOCUS: i32 = 4;
+    const BEHIND: *mut c_void = 1 as *mut c_void;
+    const SAME_PLACE_AND_SIZE_NO_FOCUS: u32 = 0x1 | 0x2 | 0x10;
+    const MORE_STYLE: i32 = -20;
+    const NEVER_ACTIVE: isize = 0x0800_0000;
+    // SAFETY: the window was just made by this app.
+    unsafe {
+        // Windows then never makes it the active window, whatever happens around it.
+        SetWindowLongPtrW(window, MORE_STYLE, GetWindowLongPtrW(window, MORE_STYLE) | NEVER_ACTIVE);
+        ShowWindow(window, WITHOUT_FOCUS);
+        SetWindowPos(window, BEHIND, 0, 0, 0, 0, SAME_PLACE_AND_SIZE_NO_FOCUS);
+    }
 }
 
 /// Where the window is now, as text for the settings file.
