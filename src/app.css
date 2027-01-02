@@ -5,9 +5,13 @@
 /* The video is drawn behind the page, so the page is see-through where the video goes. */
 html, body { background: transparent; }
 body { overflow: hidden; user-select: none; }
-/* The playlist is at the left in both languages. */
-#main { flex: 1; min-height: 0; display: flex; direction: ltr; }
-#stage { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; color: #e8eeec; }
+/* The panel is at the left in both languages. It lies over the video, so that the picture keeps its
+   size and shape when the panel opens and closes. */
+#main { position: relative; flex: 1; min-height: 0; display: flex; direction: ltr; --side: 0px; }
+#main:has(#side:not([hidden])) { --side: 280px; }
+body:is(.full, .small) #main { --side: 0px; }
+/* What the page itself writes on the video stays beside the panel. */
+#stage { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding-left: var(--side); color: #e8eeec; }
 .middle { display: flex; flex-direction: column; align-items: center; gap: 16px; max-width: 80%; text-align: center; }
 #hint { color: #9aaba7; font-size: 13px; }
 #message { color: #ff9b87; }
@@ -65,7 +69,7 @@ dialog h2 { margin-bottom: 16px; }
 
 /* What a key or the wheel just did, for a moment. Also seen in full screen, where the bar is hidden. */
 #stage { position: relative; }
-#note { position: absolute; top: 16px; left: 16px; padding: 6px 12px; border-radius: 6px; background: rgb(9 13 21 / .8); color: #fff; font-size: 15px; font-variant-numeric: tabular-nums; pointer-events: none; }
+#note { position: absolute; top: 16px; left: calc(var(--side) + 16px); padding: 6px 12px; border-radius: 6px; background: rgb(9 13 21 / .8); color: #fff; font-size: 15px; font-variant-numeric: tabular-nums; pointer-events: none; }
 
 #menu { position: fixed; z-index: 10; min-width: 220px; max-height: calc(100vh - 8px); overflow-y: auto; padding: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 24px rgb(0 0 0 / .35); }
 #menu button { display: flex; justify-content: space-between; gap: 24px; width: 100%; height: 34px; padding: 0 10px; border: 0; background: none; font-size: 14px; text-align: start; }
@@ -97,7 +101,7 @@ kbd { display: inline-block; min-width: 22px; padding: 0 6px; line-height: 1.45;
 .icon[aria-pressed="true"] { color: var(--accent); background: var(--bg); }
 .skip svg { fill: currentColor; }
 
-#side { flex: none; width: 280px; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); }
+#side { position: absolute; inset: 0 auto 0 0; z-index: 5; width: 280px; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); }
 #sideBar { gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 /* The halves of the panel: icons at the top, and the name of the one that shows under them. */
 #tabs { display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--line); }
